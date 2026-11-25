@@ -1657,6 +1657,12 @@ impl Drop for ImeContext {
     }
 }
 
+/// Whether `IBIS_KEY_LOG` is set (read once).
+fn key_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("IBIS_KEY_LOG").is_some())
+}
+
 fn handle_key_event<F>(
     wparam: WPARAM,
     lparam: LPARAM,
@@ -1668,6 +1674,12 @@ where
 {
     let virtual_key = VIRTUAL_KEY(wparam.loword());
     let modifiers = current_modifiers();
+    // Modified by ibis inc. (ibisOffice K0070): with the environment variable IBIS_KEY_LOG set, each key message the window gets is written to
+    // the standard error (virtual key, scan code, flags, the modifiers read from the keyboard state), to see what an Alt+letter or an IME key
+    // arrives as on a real PC.
+    if key_log() {
+        eprintln!("IBIS_KEY_LOG vkey=0x{:X} scan=0x{:X} flags=0x{:X} modifiers={:?}", virtual_key.0, lparam.hiword() & 0xFF, lparam.hiword() & 0xFF00, modifiers);
+    }
 
     match virtual_key {
         VK_SHIFT | VK_CONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN => {
