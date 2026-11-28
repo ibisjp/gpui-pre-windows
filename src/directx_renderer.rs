@@ -101,6 +101,8 @@ struct OffscreenTarget {
     size: (u32, u32),
     /// The size of the pass drawn in it.
     content: (u32, u32),
+    /// The graphics memory the texture takes, recorded for the application (issue #323).
+    _lease: gpui::gpu_memory::Lease,
 }
 
 struct DirectXRenderPipelines {
@@ -516,6 +518,7 @@ impl DirectXRenderer {
                 srv: srv.context("creating the offscreen shader resource view")?,
                 size: texture_size,
                 content,
+                _lease: gpui::gpu_memory::lease(gpui::gpu_memory::Kind::Offscreen, texture_size.0 as usize * texture_size.1 as usize * 4),
             },
         );
         Ok(view)

@@ -30,6 +30,8 @@ struct DirectXAtlasTexture {
     texture: ID3D11Texture2D,
     view: [Option<ID3D11ShaderResourceView>; 1],
     live_atlas_keys: u32,
+    /// The graphics memory the texture takes, recorded for the application (issue #323).
+    _lease: gpui::gpu_memory::Lease,
 }
 
 impl DirectXAtlas {
@@ -234,6 +236,7 @@ impl DirectXAtlasTextures {
             texture,
             view,
             live_atlas_keys: 0,
+            _lease: gpui::gpu_memory::lease(gpui::gpu_memory::Kind::Atlas, size.width.0.max(0) as usize * size.height.0.max(0) as usize * bytes_per_pixel as usize),
         };
         if let Some(ix) = index {
             texture_list.textures[ix] = Some(atlas_texture);
