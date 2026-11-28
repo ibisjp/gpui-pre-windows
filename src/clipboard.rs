@@ -253,7 +253,7 @@ fn read_image(format: u32) -> Option<ClipboardEntry> {
     let id = hash(&bytes);
     Some(ClipboardEntry::Image(Image {
         format: image_format,
-        bytes,
+        bytes: bytes.into(),
         id,
     }))
 }
