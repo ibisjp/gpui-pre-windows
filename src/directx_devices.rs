@@ -52,13 +52,17 @@ impl DirectXDevices {
             get_adapter(&dxgi_factory, debug_layer_available).context("Getting DXGI adapter")?;
         match feature_level {
             D3D_FEATURE_LEVEL_11_1 => {
-                log::info!("Created device with Direct3D 11.1 feature level.")
+                log::info!("Created device with Direct3D 11.1 feature level.");
+                // D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION of the feature level (issue #323: the biggest texture, for images that are over it).
+                gpui::gpu_memory::set_max_texture_size(16384);
             }
             D3D_FEATURE_LEVEL_11_0 => {
-                log::info!("Created device with Direct3D 11.0 feature level.")
+                log::info!("Created device with Direct3D 11.0 feature level.");
+                gpui::gpu_memory::set_max_texture_size(16384);
             }
             D3D_FEATURE_LEVEL_10_1 => {
-                log::info!("Created device with Direct3D 10.1 feature level.")
+                log::info!("Created device with Direct3D 10.1 feature level.");
+                gpui::gpu_memory::set_max_texture_size(8192);
             }
             _ => unreachable!(),
         }
