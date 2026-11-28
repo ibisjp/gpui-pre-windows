@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-11-29, GitHub issue #324): the offscreen passes that `Scene::retained_offscreens` names are kept for the next frame.
 // Modified by ibis inc. for ibisOffice (2026-11-18, GitHub issue #253): `resize` drops `current_target` and flushes the context before `ResizeBuffers`.
 // Modified by ibis inc. for ibisOffice (2026-11-08): offscreen passes and textured quads (a texture drawn through a 4x4 transform).
 // Modified by ibis inc. for ibisOffice (2026-10-01): added `DirectXHeadlessRenderer` (drawing without a window).
@@ -443,7 +444,8 @@ impl DirectXRenderer {
             .as_mut()
             .context("resources missing")?
             .offscreen_passes
-            .retain(|id, _| used.contains(id));
+            // A pass the scene keeps (`Scene::retained_offscreens`, painted in an earlier frame and not painted again) stays too.
+            .retain(|id, _| used.contains(id) || scene.retained_offscreens.iter().any(|r| r.0 == *id));
         let target = self
             .resources
             .as_ref()
