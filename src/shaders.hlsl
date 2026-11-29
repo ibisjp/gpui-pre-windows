@@ -1322,28 +1322,43 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     }
     float distance = quad_sdf(pixel, sprite.bounds, sprite.corner_radii);
     if (sprite.shape_count > 0u) {
-        // Cut to an outline (contours of points in 0..1 of the frame, each closed by its last point joined to its first; the even-odd rule): the distance to the nearest
-        // edge, negative inside, in pixels. (A point of the table is the first of its contour when its third number is 1: no edge joins it to the one before it.)
+        // Cut to an outline (a table range: a header, the points, a grid of cells, the cells' edge lists: see `ShapeTable`): the distance to the nearest edge of the pixel's
+        // cell, negative inside; inside by the even-odd rule from the middle of the cell's left side (inside or not as the table says) and the edges the way to the pixel crosses.
+        float4 header = shape_points[sprite.shape_start];
+        uint point_count = (uint)header.x;
+        uint grid = (uint)header.y;
+        uint points0 = sprite.shape_start + 1u;
+        uint cells0 = points0 + point_count;
+        uint list0 = cells0 + grid * grid;
         float2 origin = sprite.bounds.origin;
         float2 size = sprite.bounds.size;
-        float2 p = pixel;
+        float2 u = (pixel - origin) / size;
+        int2 cell = clamp(int2(floor(u * (float)grid)), int2(0, 0), int2((int)grid - 1, (int)grid - 1));
+        float4 cell_data = shape_points[cells0 + (uint)cell.y * grid + (uint)cell.x];
+        float2 from = float2((float)cell.x / (float)grid, ((float)cell.y + 0.5) / (float)grid);
+        bool inside = cell_data.z > 0.5;
         float d = 1e20;
-        float s = 1.0;
-        float2 a = origin + shape_points[sprite.shape_start].xy * size;
-        for (uint i = 1u; i < sprite.shape_count; i++) {
-            float4 next = shape_points[sprite.shape_start + i];
-            float2 b = origin + next.xy * size;
-            if (next.z < 0.5) {
-                float2 e = b - a;
-                float2 w = p - a;
-                float2 q = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
-                d = min(d, dot(q, q));
-                bool3 c = bool3(p.y >= a.y, p.y < b.y, e.x * w.y > e.y * w.x);
-                if (all(c) || all(!c)) { s = -s; }
-            }
-            a = b;
+        uint edge_count = (uint)cell_data.y;
+        for (uint i = 0u; i < edge_count; i++) {
+            uint k = (uint)shape_points[list0 + (uint)cell_data.x + i].x;
+            float2 au = shape_points[points0 + k].xy;
+            float2 bu = shape_points[points0 + k + 1u].xy;
+            // Does the way from the cell's left side to the pixel cross this edge?
+            float2 r = u - from;
+            float2 s = bu - au;
+            float o1 = r.x * (au.y - from.y) - r.y * (au.x - from.x);
+            float o2 = r.x * (bu.y - from.y) - r.y * (bu.x - from.x);
+            float o3 = s.x * (from.y - au.y) - s.y * (from.x - au.x);
+            float o4 = s.x * (u.y - au.y) - s.y * (u.x - au.x);
+            if ((o1 > 0.0) != (o2 > 0.0) && (o3 > 0.0) != (o4 > 0.0)) { inside = !inside; }
+            float2 a = origin + au * size;
+            float2 b = origin + bu * size;
+            float2 e = b - a;
+            float2 w = pixel - a;
+            float2 q = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
+            d = min(d, dot(q, q));
         }
-        distance = s * sqrt(d);
+        distance = (inside ? -1.0 : 1.0) * (edge_count > 0u ? sqrt(d) : 1.0e4);
     } else if ((sprite.flip & 4u) != 0u) {
         // Cut to the ellipse inscribed in the bounds: the distance to it, to the first order (f / |grad f| for f the ellipse's equation minus 1).
         float2 half_size = sprite.bounds.size * 0.5;
