@@ -1317,6 +1317,14 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
         pixel = center + float2(local.x * c - local.y * s, local.x * s + local.y * c);
     }
     float distance = quad_sdf(pixel, sprite.bounds, sprite.corner_radii);
+    if ((sprite.flip & 4u) != 0u) {
+        // Cut to the ellipse inscribed in the bounds: the distance to it, to the first order (f / |grad f| for f the ellipse's equation minus 1).
+        float2 half_size = sprite.bounds.size * 0.5;
+        float2 q = (pixel - (sprite.bounds.origin + half_size)) / half_size;
+        float len = max(length(q), 1e-6);
+        float2 grad = q / (len * half_size);
+        distance = (len - 1.0) / max(length(grad), 1e-6);
+    }
 
     float4 color = sample;
     if (sprite.grayscale != 0u) {
