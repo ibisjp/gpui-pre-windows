@@ -1367,7 +1367,8 @@ float4 textured_quad_fragment(TexturedQuadVertexOutput input): SV_Target {
 
 struct MeshVertex {
     float3 position;
-    float pad0;
+    // The vertex's own shade (ibis #88): it multiplies the mesh's and is interpolated across the triangle.
+    float vertex_shade;
     float2 uv;
     float2 pad1;
 };
@@ -1391,6 +1392,7 @@ StructuredBuffer<uint> mesh_indices: register(t2);
 struct TexturedMeshVertexOutput {
     float4 position: SV_Position;
     float2 texture_position: TEXCOORD0;
+    float vertex_shade: TEXCOORD1;
 };
 
 TexturedMeshVertexOutput textured_mesh_vertex(uint vertex_id: SV_VertexID) {
@@ -1403,6 +1405,7 @@ TexturedMeshVertexOutput textured_mesh_vertex(uint vertex_id: SV_VertexID) {
         clip.w - 0.001,
         clip.w);
     output.texture_position = v.uv;
+    output.vertex_shade = v.vertex_shade;
     return output;
 }
 
@@ -1413,5 +1416,5 @@ float4 textured_mesh_fragment(TexturedMeshVertexOutput input): SV_Target {
         return float4(0.0, 0.0, 0.0, 0.0);
     }
     float4 color = t_sprite.SampleLevel(s_sprite, input.texture_position, 0.0);
-    return float4(color.rgb * mesh_shade, color.a) * mesh_opacity;
+    return float4(color.rgb * mesh_shade * input.vertex_shade, color.a) * mesh_opacity;
 }
