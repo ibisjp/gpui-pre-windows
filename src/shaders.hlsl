@@ -1268,6 +1268,22 @@ float4 apply_color_transform(uint kind, float color_params[12], float4 sample) {
         float m = saturate(color_params[0] * sample.r + color_params[1] * sample.g + color_params[2] * sample.b + color_params[3]);
         return float4(sample.rgb, sample.a * m);
     }
+    if (kind == 3u) {
+        // A CMYK press's look (see `ColorTransform::cmyk`): split into the four inks, keep them to the ink limit, make the colors again on the paper.
+        float3 cmy = 1.0 - sample.rgb;
+        float k = saturate(color_params[0]) * min(cmy.x, min(cmy.y, cmy.z));
+        float d = max(1.0 - k, 1e-6);
+        float3 ink = (cmy - k) / d;
+        float total = ink.x + ink.y + ink.z + k;
+        if (total > color_params[1] && total > 1e-6) {
+            float f = max(color_params[1] / total, 0.0);
+            ink *= f;
+            k *= f;
+        }
+        float lift = saturate(color_params[5]);
+        float3 paper = float3(color_params[2], color_params[3], color_params[4]);
+        return float4(lift + (1.0 - lift) * paper * (1.0 - ink) * (1.0 - k), sample.a);
+    }
     return sample;
 }
 
