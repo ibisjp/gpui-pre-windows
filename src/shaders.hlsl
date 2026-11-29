@@ -1213,9 +1213,11 @@ SubpixelSpriteFragmentOutput subpixel_sprite_fragment(MonochromeSpriteFragmentIn
 
 struct PolychromeSprite {
     uint order;
-    uint pad;
+    uint flip;
     uint grayscale;
     float opacity;
+    float rotation;
+    uint rotation_pad;
     Bounds bounds;
     Bounds content_mask;
     Corners corner_radii;
@@ -1241,10 +1243,25 @@ PolychromeSpriteVertexOutput polychrome_sprite_vertex(uint vertex_id: SV_VertexI
     float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
     uint sprite_id = batch_start_index + instance_id;
     PolychromeSprite sprite = poly_sprites[sprite_id];
-    float4 device_position = to_device_position(unit_vertex, sprite.bounds);
-    float4 clip_distance = distance_from_clip_rect(unit_vertex, sprite.bounds,
-                                                    sprite.content_mask);
-    float2 tile_position = to_tile_position(unit_vertex, sprite.tile);
+    // A turned sprite is drawn on a quad one pixel wider on every side, so its edges can be smoothed (ibis K0119).
+    float2 unit_vertex_wide = unit_vertex;
+    float2 center = sprite.bounds.origin + sprite.bounds.size * 0.5;
+    float2 position;
+    if (sprite.rotation != 0.0) {
+        unit_vertex_wide = (unit_vertex * (sprite.bounds.size + 2.0) - 1.0) / sprite.bounds.size;
+        float2 local = sprite.bounds.origin + unit_vertex_wide * sprite.bounds.size - center;
+        float s, c;
+        sincos(sprite.rotation, s, c);
+        position = center + float2(local.x * c - local.y * s, local.x * s + local.y * c);
+    } else {
+        position = unit_vertex * sprite.bounds.size + sprite.bounds.origin;
+    }
+    float4 device_position = to_device_position_impl(position);
+    float4 clip_distance = distance_from_clip_rect_impl(position, sprite.content_mask);
+    float2 unit_tile = unit_vertex_wide;
+    if ((sprite.flip & 1u) != 0u) { unit_tile.x = 1.0 - unit_tile.x; }
+    if ((sprite.flip & 2u) != 0u) { unit_tile.y = 1.0 - unit_tile.y; }
+    float2 tile_position = to_tile_position(unit_tile, sprite.tile);
 
     PolychromeSpriteVertexOutput output;
     output.position = device_position;
@@ -1257,7 +1274,15 @@ PolychromeSpriteVertexOutput polychrome_sprite_vertex(uint vertex_id: SV_VertexI
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
     float4 sample = t_sprite.Sample(s_sprite, input.tile_position);
-    float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
+    float2 pixel = input.position.xy;
+    if (sprite.rotation != 0.0) {
+        float2 center = sprite.bounds.origin + sprite.bounds.size * 0.5;
+        float2 local = pixel - center;
+        float s, c;
+        sincos(-sprite.rotation, s, c);
+        pixel = center + float2(local.x * c - local.y * s, local.x * s + local.y * c);
+    }
+    float distance = quad_sdf(pixel, sprite.bounds, sprite.corner_radii);
 
     float4 color = sample;
     if (sprite.grayscale != 0u) {
