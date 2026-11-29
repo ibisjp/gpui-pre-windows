@@ -1225,6 +1225,8 @@ struct PolychromeSprite {
     uint color_kind;
     float color_params[12];
     uint color_pad;
+    uint shape_start;
+    uint shape_count;
     Bounds bounds;
     Bounds content_mask;
     Corners corner_radii;
@@ -1245,6 +1247,8 @@ struct PolychromeSpriteFragmentInput {
 };
 
 StructuredBuffer<PolychromeSprite> poly_sprites: register(t1);
+// The points of the outlines pictures are cut to: (x, y in 0..1 of the frame, 1 on the first point of a contour, 0) (ibis K0119 B).
+StructuredBuffer<float4> shape_points: register(t2);
 
 // The color transform of a picture: a kind and its coefficients (ibis K0119 stage 3). A new transform is a new case here.
 float4 apply_color_transform(uint kind, float color_params[12], float4 sample) {
@@ -1317,7 +1321,30 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
         pixel = center + float2(local.x * c - local.y * s, local.x * s + local.y * c);
     }
     float distance = quad_sdf(pixel, sprite.bounds, sprite.corner_radii);
-    if ((sprite.flip & 4u) != 0u) {
+    if (sprite.shape_count > 0u) {
+        // Cut to an outline (contours of points in 0..1 of the frame, each closed by its last point joined to its first; the even-odd rule): the distance to the nearest
+        // edge, negative inside, in pixels. (A point of the table is the first of its contour when its third number is 1: no edge joins it to the one before it.)
+        float2 origin = sprite.bounds.origin;
+        float2 size = sprite.bounds.size;
+        float2 p = pixel;
+        float d = 1e20;
+        float s = 1.0;
+        float2 a = origin + shape_points[sprite.shape_start].xy * size;
+        for (uint i = 1u; i < sprite.shape_count; i++) {
+            float4 next = shape_points[sprite.shape_start + i];
+            float2 b = origin + next.xy * size;
+            if (next.z < 0.5) {
+                float2 e = b - a;
+                float2 w = p - a;
+                float2 q = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
+                d = min(d, dot(q, q));
+                bool3 c = bool3(p.y >= a.y, p.y < b.y, e.x * w.y > e.y * w.x);
+                if (all(c) || all(!c)) { s = -s; }
+            }
+            a = b;
+        }
+        distance = s * sqrt(d);
+    } else if ((sprite.flip & 4u) != 0u) {
         // Cut to the ellipse inscribed in the bounds: the distance to it, to the first order (f / |grad f| for f the ellipse's equation minus 1).
         float2 half_size = sprite.bounds.size * 0.5;
         float2 q = (pixel - (sprite.bounds.origin + half_size)) / half_size;

@@ -117,6 +117,39 @@ struct DirectXRenderPipelines {
     poly_sprites: PipelineState<PolychromeSprite>,
     textured_quads: PipelineState<TexturedQuad>,
     textured_mesh: MeshPipeline,
+    /// The outlines pictures are cut to (K0119 B): read by the picture sprites' shader.
+    shape_points: ShapePoints,
+}
+
+/// The points of the outlines (`gpui::ShapeTable`) as a buffer the shader reads (slot t2); made again when the table changed.
+#[derive(Default)]
+struct ShapePoints {
+    buffer: Option<ID3D11Buffer>,
+    view: Option<ID3D11ShaderResourceView>,
+    capacity: usize,
+    version: u64,
+    filled: bool,
+}
+
+impl ShapePoints {
+    fn update(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, version: u64, points: &[[f32; 4]]) -> Result<()> {
+        if self.buffer.is_some() && self.filled && self.version == version {
+            return Ok(());
+        }
+        if self.buffer.is_none() || self.capacity < points.len() {
+            let capacity = points.len().max(16).next_power_of_two();
+            let buffer = create_buffer(device, std::mem::size_of::<[f32; 4]>(), capacity)?;
+            self.view = create_buffer_view(device, &buffer)?;
+            self.buffer = Some(buffer);
+            self.capacity = capacity;
+        }
+        if !points.is_empty() {
+            update_buffer(context, self.buffer.as_ref().context("shape points buffer")?, points)?;
+        }
+        self.version = version;
+        self.filled = true;
+        Ok(())
+    }
 }
 
 /// The shaders and the blend of the triangle meshes (their vertices and indices are made for each mesh).
@@ -761,6 +794,8 @@ impl DirectXRenderer {
         }
 
         if !scene.polychrome_sprites.is_empty() {
+            let (version, points) = scene.shape_table.points();
+            self.pipelines.shape_points.update(&devices.device, &devices.device_context, version, &points)?;
             self.pipelines.poly_sprites.update_buffer(
                 &devices.device,
                 &devices.device_context,
@@ -1013,6 +1048,9 @@ impl DirectXRenderer {
         }
         let devices = self.devices.as_ref().context("devices missing")?;
         let texture_view = self.atlas.get_texture_view(texture_id);
+        unsafe {
+            devices.device_context.PSSetShaderResources(2, Some(slice::from_ref(&self.pipelines.shape_points.view)));
+        }
         self.pipelines.poly_sprites.draw_range_with_texture(
             &devices.device_context,
             &texture_view,
@@ -1343,6 +1381,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            shape_points: ShapePoints::default(),
         })
     }
 }
