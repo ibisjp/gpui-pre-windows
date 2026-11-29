@@ -503,4 +503,94 @@ mod tests {
         }
         assert_eq!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas), before);
     }
+
+    /// A picture of its own texture, counted by how many times the pixels are asked for (a picture is built once while it is in the atlas).
+    fn insert_counting(atlas: &DirectXAtlas, key: AtlasKey, size: Size<DevicePixels>, builds: &std::cell::Cell<usize>) -> AtlasTile {
+        atlas
+            .get_or_insert_with(key, &mut || {
+                builds.set(builds.get() + 1);
+                let byte_count = (size.width.0 as usize) * (size.height.0 as usize) * 4;
+                Ok(Some((size, Cow::Owned(vec![0u8; byte_count]))))
+            })
+            .expect("allocation should succeed")
+            .expect("callback returns Some")
+    }
+
+    /// K0120 B02: the same pictures drawn frame after frame make no texture and free none (nothing is built again, the number of textures and the bytes stay).
+    #[test]
+    fn test_a_steady_state_makes_and_frees_no_texture() {
+        let _one_at_a_time = MEMORY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let size = Size { width: DevicePixels(300), height: DevicePixels(200) };
+        let builds = std::cell::Cell::new(0);
+        let before = gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas);
+        let tiles: Vec<AtlasTile> = (0..20).map(|i| insert_counting(&atlas, make_image_key(i), size, &builds)).collect();
+        assert_eq!(builds.get(), 20);
+        let (textures, bytes) = (polychrome_textures(&atlas), gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas));
+        assert_eq!(textures, 20);
+        assert_eq!(bytes - before, 20 * 300 * 200 * 4);
+        for _frame in 0..120 {
+            for (i, tile) in tiles.iter().enumerate() {
+                let again = insert_counting(&atlas, make_image_key(i), size, &builds);
+                assert_eq!(again.texture_id, tile.texture_id);
+            }
+        }
+        assert_eq!(builds.get(), 20, "nothing is built again in 120 frames");
+        assert_eq!(polychrome_textures(&atlas), textures, "no texture is made or freed");
+        assert_eq!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas), bytes);
+    }
+
+    /// K0120 B03 and B05: a picture that is dropped frees its texture at once (not at the next frame) and is made again, of the same size, when it is asked for.
+    #[test]
+    fn test_a_dropped_picture_frees_its_texture_at_once_and_is_made_again() {
+        let _one_at_a_time = MEMORY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let size = Size { width: DevicePixels(1025), height: DevicePixels(513) };
+        let builds = std::cell::Cell::new(0);
+        let before = gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas);
+        let first = insert_counting(&atlas, make_image_key(1), size, &builds);
+        assert_eq!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas) - before, 1025 * 513 * 4);
+        atlas.remove(&make_image_key(1));
+        // At once: no frame, no later call.
+        assert_eq!(polychrome_textures(&atlas), 0);
+        assert_eq!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas), before);
+        let second = insert_counting(&atlas, make_image_key(1), size, &builds);
+        assert_eq!(builds.get(), 2, "it is read again when it is asked for");
+        assert_eq!(second.bounds, first.bounds, "of the same size, at the texture's corner");
+        assert_eq!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas) - before, 1025 * 513 * 4);
+    }
+
+    /// K0120 B04: five pictures drawn in turn with room for three (the oldest taken out as the cache does): at no moment more than three textures, and no more
+    /// pictures are made in a frame than are drawn in it.
+    #[test]
+    fn test_a_cache_too_small_for_its_pictures_makes_a_bounded_number_of_textures() {
+        let _one_at_a_time = MEMORY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let size = Size { width: DevicePixels(256), height: DevicePixels(256) };
+        let before = gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas);
+        let mut live: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+        for frame in 0..50 {
+            let builds = std::cell::Cell::new(0);
+            for picture in 0..5 {
+                let key = make_image_key(picture);
+                if !live.contains(&picture) {
+                    if live.len() == 3 {
+                        let oldest = live.pop_front().unwrap();
+                        atlas.remove(&make_image_key(oldest));
+                    }
+                    live.push_back(picture);
+                }
+                insert_counting(&atlas, key, size, &builds);
+                assert!(polychrome_textures(&atlas) <= 3, "frame {frame}: at most three textures");
+                assert!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas) - before <= 3 * 256 * 256 * 4);
+            }
+            assert!(builds.get() <= 5, "frame {frame}: no more pictures made than drawn ({})", builds.get());
+        }
+    }
 }
