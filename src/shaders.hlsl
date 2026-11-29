@@ -1227,6 +1227,8 @@ struct PolychromeSprite {
     uint color_pad;
     uint shape_start;
     uint shape_count;
+    float soft_shift;
+    float soft_sigma;
     Bounds bounds;
     Bounds content_mask;
     Corners corner_radii;
@@ -1249,6 +1251,14 @@ struct PolychromeSpriteFragmentInput {
 StructuredBuffer<PolychromeSprite> poly_sprites: register(t1);
 // The points of the outlines pictures are cut to: (x, y in 0..1 of the frame, 1 on the first point of a contour, 0) (ibis K0119 B).
 StructuredBuffer<float4> shape_points: register(t2);
+
+// The normal distribution's cumulative function (the error function by Abramowitz and Stegun 7.1.26, within 1.5e-7).
+float soft_phi(float z) {
+    float x = abs(z) * 0.70710678;
+    float t = 1.0 / (1.0 + 0.3275911 * x);
+    float erf_x = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);
+    return 0.5 * (1.0 + (z < 0.0 ? -erf_x : erf_x));
+}
 
 // The color transform of a picture: a kind and its coefficients (ibis K0119 stage 3). A new transform is a new case here.
 float4 apply_color_transform(uint kind, float color_params[12], float4 sample) {
@@ -1384,13 +1394,28 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
         distance = (len - 1.0) / max(length(grad), 1e-6);
     }
 
+    float soft_alpha = 1.0;
+    if (sprite.soft_sigma > 0.0) {
+        // A soft edge: the opacity rises as the error function of the way inside the edge ((depth - shift) / sigma); a plain rectangle is the product of its two sides' rises
+        // (the corner is that product), any other shape (the cut, the ellipse, rounded corners) the rise of the distance to its edge.
+        bool plain = sprite.shape_count == 0u && (sprite.flip & 4u) == 0u && sprite.corner_radii.top_left == 0.0 && sprite.corner_radii.top_right == 0.0
+            && sprite.corner_radii.bottom_left == 0.0 && sprite.corner_radii.bottom_right == 0.0;
+        if (plain) {
+            float2 half_size = sprite.bounds.size * 0.5;
+            float2 depth = half_size - abs(pixel - (sprite.bounds.origin + half_size));
+            soft_alpha = soft_phi((depth.x - sprite.soft_shift) / sprite.soft_sigma) * soft_phi((depth.y - sprite.soft_shift) / sprite.soft_sigma);
+        } else {
+            soft_alpha = soft_phi((-distance - sprite.soft_shift) / sprite.soft_sigma);
+        }
+    }
+
     float4 color = sample;
     if (sprite.grayscale != 0u) {
         float3 grayscale = dot(color.rgb, GRAYSCALE_FACTORS);
         color = float4(grayscale, sample.a);
     }
     color = apply_color_transform(sprite.color_kind, sprite.color_params, color);
-    color.a *= sprite.opacity * saturate(0.5 - distance);
+    color.a *= sprite.opacity * saturate(0.5 - distance) * soft_alpha;
     return color;
 }
 
