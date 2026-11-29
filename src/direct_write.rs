@@ -245,7 +245,10 @@ impl DirectWriteTextSystem {
             let mut result = None;
             components
                 .factory
-                .GetSystemFontCollection(false, &mut result, true)?;
+                // The immediate check for changes of the installed fonts costs 60 to 90 ms, the larger part of the first text system of a run. A program that draws without a
+                // window (ibisOffice's export, which a thumbnail and a preview start as a process each; K0114) says `IBIS_DWRITE_FONT_UPDATE_CHECK=0` and does without it (a font
+                // installed meanwhile is found by the next run); a program with windows checks, as it did (modified by ibis inc.).
+                .GetSystemFontCollection(false, &mut result, std::env::var_os("IBIS_DWRITE_FONT_UPDATE_CHECK").is_none_or(|v| v != "0"))?;
             result.context("Failed to get system font collection")?
         };
         let custom_font_set = unsafe { components.builder.CreateFontSet()? };
