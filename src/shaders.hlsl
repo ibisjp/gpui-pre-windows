@@ -1258,6 +1258,12 @@ float4 apply_color_transform(uint kind, float color_params[12], float4 sample) {
         out_rgb += float3(color_params[9], color_params[10], color_params[11]) * sample.a;
         return float4(clamp(out_rgb, 0.0, sample.a), sample.a);
     }
+    if (kind == 2u) {
+        // An opacity from the color: the weighted sum of red, green, blue and a constant, kept between 0 and 1, multiplies the alpha.
+        // (Only the opacity changes, as the sprite's own opacity does: the colors are as they are.)
+        float m = saturate(color_params[0] * sample.r + color_params[1] * sample.g + color_params[2] * sample.b + color_params[3]);
+        return float4(sample.rgb, sample.a * m);
+    }
     return sample;
 }
 
