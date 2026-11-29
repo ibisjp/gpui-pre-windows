@@ -1,3 +1,5 @@
+// Modified by ibis inc. (ibisOffice K0120): a picture wider or taller than 128 px has a texture of its own, of its own size, freed when the picture goes;
+// the graphics memory of the atlas is recorded by the region each tile takes, not by the whole texture.
 use etagere::BucketedAtlasAllocator;
 use parking_lot::Mutex;
 use windows::Win32::Graphics::{
@@ -30,8 +32,17 @@ struct DirectXAtlasTexture {
     texture: ID3D11Texture2D,
     view: [Option<ID3D11ShaderResourceView>; 1],
     live_atlas_keys: u32,
-    /// The graphics memory the texture takes, recorded for the application (issue #323).
-    _lease: gpui::gpu_memory::Lease,
+    /// A picture's own texture (K0120): the size of the picture, it holds that one picture and no other, and it is freed with it.
+    dedicated: bool,
+    /// The graphics memory each tile takes (its region: width x height x the bytes of a pixel), recorded for the application (issue #323, K0120), by the tile's id.
+    leases: std::collections::HashMap<u32, gpui::gpu_memory::Lease>,
+}
+
+/// Pictures wider or taller than this many pixels have a texture of their own (K0120); smaller ones, glyphs and icons share the atlas.
+const DEDICATED_ABOVE: i32 = 128;
+
+fn is_dedicated(kind: AtlasTextureKind, size: Size<DevicePixels>) -> bool {
+    kind == AtlasTextureKind::Polychrome && (size.width.0 > DEDICATED_ABOVE || size.height.0 > DEDICATED_ABOVE)
 }
 
 impl DirectXAtlas {
@@ -116,6 +127,7 @@ impl AtlasBackend for DirectXAtlasTextures {
 
         if let Some(mut texture) = texture_slot.take() {
             texture.allocator.deallocate(tile.tile_id.into());
+            texture.leases.remove(&tile.tile_id.0);
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
                 textures.free_list.push(texture.id.index as usize);
@@ -132,7 +144,9 @@ impl DirectXAtlasTextures {
         size: Size<DevicePixels>,
         texture_kind: AtlasTextureKind,
     ) -> Option<AtlasTile> {
-        {
+        // A picture of its own texture is not put in a texture that is shared (K0120).
+        let dedicated = is_dedicated(texture_kind, size);
+        if !dedicated {
             let textures = match texture_kind {
                 AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
                 AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
@@ -148,7 +162,7 @@ impl DirectXAtlasTextures {
             }
         }
 
-        let texture = self.push_texture(size, texture_kind)?;
+        let texture = self.push_texture(size, texture_kind, dedicated)?;
         texture.allocate(size)
     }
 
@@ -156,6 +170,7 @@ impl DirectXAtlasTextures {
         &mut self,
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
+        dedicated: bool,
     ) -> Option<&mut DirectXAtlasTexture> {
         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(1024),
@@ -167,7 +182,8 @@ impl DirectXAtlasTextures {
             width: DevicePixels(16384),
             height: DevicePixels(16384),
         };
-        let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
+        // A shared texture is at least 1024 x 1024; a picture's own is the picture's size, as it is (K0120).
+        let size = if dedicated { min_size.min(&MAX_ATLAS_SIZE) } else { min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE) };
         let pixel_format;
         let bind_flag;
         let bytes_per_pixel;
@@ -236,7 +252,8 @@ impl DirectXAtlasTextures {
             texture,
             view,
             live_atlas_keys: 0,
-            _lease: gpui::gpu_memory::lease(gpui::gpu_memory::Kind::Atlas, size.width.0.max(0) as usize * size.height.0.max(0) as usize * bytes_per_pixel as usize),
+            dedicated,
+            leases: std::collections::HashMap::new(),
         };
         if let Some(ix) = index {
             texture_list.textures[ix] = Some(atlas_texture);
@@ -264,6 +281,10 @@ impl DirectXAtlasTextures {
 
 impl DirectXAtlasTexture {
     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
+        // A picture's own texture holds the one picture.
+        if self.dedicated && self.live_atlas_keys > 0 {
+            return None;
+        }
         let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
         let tile = AtlasTile {
             texture_id: self.id,
@@ -275,6 +296,9 @@ impl DirectXAtlasTexture {
             padding: 0,
         };
         self.live_atlas_keys += 1;
+        // The region the tile takes is the graphics memory recorded (a picture's own texture: the picture's bytes).
+        let bytes = size.width.0.max(0) as usize * size.height.0.max(0) as usize * self.bytes_per_pixel as usize;
+        self.leases.insert(tile.tile_id.0, gpui::gpu_memory::lease(gpui::gpu_memory::Kind::Atlas, bytes));
         Some(tile)
     }
 
@@ -401,9 +425,10 @@ mod tests {
             width: DevicePixels(64),
             height: DevicePixels(64),
         };
+        // (Not more than 128 px: a bigger picture has its own texture, K0120.)
         let big = Size {
-            width: DevicePixels(700),
-            height: DevicePixels(700),
+            width: DevicePixels(100),
+            height: DevicePixels(100),
         };
 
         let keeper_key = make_image_key(1);
@@ -418,5 +443,64 @@ mod tests {
 
         let tile_b = insert_tile(&atlas, big_key_b, big);
         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+    }
+
+    /// The graphics memory record is shared by the whole process: the tests that read it run one at a time.
+    static MEMORY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn polychrome_textures(atlas: &DirectXAtlas) -> usize {
+        atlas.0.lock().backend.polychrome_textures.textures.iter().filter(|t| t.is_some()).count()
+    }
+
+    /// K0120: a picture wider or taller than 128 px has a texture of its own, of its own size; 128 x 128 and smaller share the atlas.
+    #[test]
+    fn test_a_picture_over_128_px_has_a_texture_of_its_own() {
+        let _one_at_a_time = MEMORY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let size = |w: i32, h: i32| Size { width: DevicePixels(w), height: DevicePixels(h) };
+        let before = gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas);
+        // 128 x 128 is small: the shared texture.
+        let small = insert_tile(&atlas, make_image_key(1), size(128, 128));
+        let shared = polychrome_textures(&atlas);
+        assert_eq!(shared, 1);
+        // Over 128 in either direction: a texture each, exactly the size of the picture (the bytes recorded are the picture's, 4 a pixel).
+        let mut expected = 128 * 128 * 4;
+        for (i, (w, h)) in [(129, 128), (128, 129), (129, 129), (1, 129), (129, 1), (300, 200), (1025, 1025)].into_iter().enumerate() {
+            let tile = insert_tile(&atlas, make_image_key(10 + i), size(w, h));
+            assert_ne!(tile.texture_id, small.texture_id, "{w} x {h} is not in the shared texture");
+            assert_eq!(tile.bounds.origin, Point { x: DevicePixels(0), y: DevicePixels(0) });
+            expected += (w * h * 4) as usize;
+            assert_eq!(polychrome_textures(&atlas), shared + i + 1, "{w} x {h} has a texture of its own");
+            assert_eq!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas) - before, expected, "the graphics memory is the regions' bytes, nothing more");
+        }
+        // Dropping a picture frees its texture at once and gives its bytes back.
+        let (w, h) = (1025, 1025);
+        atlas.remove(&make_image_key(16));
+        assert_eq!(polychrome_textures(&atlas), shared + 6);
+        expected -= (w * h * 4) as usize;
+        assert_eq!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas) - before, expected);
+        // And a small picture still goes to the shared texture.
+        let again = insert_tile(&atlas, make_image_key(99), size(64, 64));
+        assert_eq!(again.texture_id, small.texture_id);
+    }
+
+    /// K0120: small pictures are counted by the region they take.
+    #[test]
+    fn test_small_pictures_are_counted_by_their_regions() {
+        let _one_at_a_time = MEMORY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let before = gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas);
+        for i in 0..100 {
+            insert_tile(&atlas, make_image_key(i), Size { width: DevicePixels(32), height: DevicePixels(32) });
+        }
+        assert_eq!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas) - before, 100 * 32 * 32 * 4);
+        for i in 0..100 {
+            atlas.remove(&make_image_key(i));
+        }
+        assert_eq!(gpui::gpu_memory::bytes_of(gpui::gpu_memory::Kind::Atlas), before);
     }
 }
