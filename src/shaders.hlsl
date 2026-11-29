@@ -1222,6 +1222,9 @@ struct PolychromeSprite {
     float uv_top;
     float uv_width;
     float uv_height;
+    uint color_kind;
+    float color_params[12];
+    uint color_pad;
     Bounds bounds;
     Bounds content_mask;
     Corners corner_radii;
@@ -1242,6 +1245,21 @@ struct PolychromeSpriteFragmentInput {
 };
 
 StructuredBuffer<PolychromeSprite> poly_sprites: register(t1);
+
+// The color transform of a picture: a kind and its coefficients (ibis K0119 stage 3). A new transform is a new case here.
+float4 apply_color_transform(uint kind, float color_params[12], float4 sample) {
+    if (kind == 1u) {
+        // A 3 x 3 matrix (rows) and an offset; the colors are premultiplied by the alpha, so the offset is too.
+        float3 rgb = sample.rgb;
+        float3 out_rgb = float3(
+            color_params[0] * rgb.x + color_params[1] * rgb.y + color_params[2] * rgb.z,
+            color_params[3] * rgb.x + color_params[4] * rgb.y + color_params[5] * rgb.z,
+            color_params[6] * rgb.x + color_params[7] * rgb.y + color_params[8] * rgb.z);
+        out_rgb += float3(color_params[9], color_params[10], color_params[11]) * sample.a;
+        return float4(clamp(out_rgb, 0.0, sample.a), sample.a);
+    }
+    return sample;
+}
 
 PolychromeSpriteVertexOutput polychrome_sprite_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
     float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
@@ -1294,6 +1312,7 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
         float3 grayscale = dot(color.rgb, GRAYSCALE_FACTORS);
         color = float4(grayscale, sample.a);
     }
+    color = apply_color_transform(sprite.color_kind, sprite.color_params, color);
     color.a *= sprite.opacity * saturate(0.5 - distance);
     return color;
 }
