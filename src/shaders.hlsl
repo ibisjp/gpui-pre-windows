@@ -1296,7 +1296,12 @@ PolychromeSpriteVertexOutput polychrome_sprite_vertex(uint vertex_id: SV_VertexI
 
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
-    float4 sample = t_sprite.Sample(s_sprite, input.tile_position);
+    // Not outside the tile's own texels (half a texel in): a picture enlarged, or a turned one's edge, does not take the neighbouring tile's colors (ibis K0119).
+    float2 atlas_size;
+    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
+    float2 tile_min = (float2(sprite.tile.bounds.origin) + 0.5) / atlas_size;
+    float2 tile_max = (float2(sprite.tile.bounds.origin) + float2(sprite.tile.bounds.size) - 0.5) / atlas_size;
+    float4 sample = t_sprite.Sample(s_sprite, clamp(input.tile_position, tile_min, max(tile_min, tile_max)));
     float2 pixel = input.position.xy;
     if (sprite.rotation != 0.0) {
         float2 center = sprite.bounds.origin + sprite.bounds.size * 0.5;
