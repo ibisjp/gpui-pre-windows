@@ -1042,7 +1042,7 @@ impl DirectXRenderer {
             let vertices: Vec<MeshVertex> = mesh
                 .vertices
                 .iter()
-                .map(|v| MeshVertex::new(v.position, [v.uv[0] * kx, v.uv[1] * ky]))
+                .map(|v| MeshVertex::new(v.position, [v.uv[0] * kx, v.uv[1] * ky]).with_shade(v.shade))
                 .collect();
             let vertex_buffer = create_buffer(&devices.device, std::mem::size_of::<MeshVertex>(), vertices.len())?;
             let vertex_view = create_buffer_view(&devices.device, &vertex_buffer)?;
