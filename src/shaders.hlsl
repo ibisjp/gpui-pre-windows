@@ -1294,6 +1294,19 @@ float4 apply_color_transform(uint kind, float color_params[12], float4 sample) {
         float3 paper = float3(color_params[2], color_params[3], color_params[4]);
         return float4(lift + (1.0 - lift) * paper * (1.0 - ink) * (1.0 - k), sample.a);
     }
+    if (kind == 4u) {
+        // A color changed into another (see `ColorTransform::color_change`): the nearer to the color (params 0..2), the more of the other (3..5); the same blend as the SVG filter this replaces.
+        float3 nearness = min(abs(sample.rgb - float3(color_params[0], color_params[1], color_params[2])) * color_params[6], 1.0);
+        float m = saturate(nearness.x + nearness.y + nearness.z);
+        float swap_a = sample.a * (1.0 - m);
+        float keep_a = sample.a * m;
+        float out_a = swap_a + keep_a * (1.0 - swap_a);
+        if (out_a <= 0.0) {
+            return float4(0.0, 0.0, 0.0, 0.0);
+        }
+        float3 to = float3(color_params[3], color_params[4], color_params[5]);
+        return float4(saturate((to * swap_a + sample.rgb * keep_a * (1.0 - swap_a)) / out_a), out_a);
+    }
     return sample;
 }
 
