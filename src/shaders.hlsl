@@ -1361,7 +1361,8 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
         float2 u = (pixel - origin) / size;
         int2 cell = clamp(int2(floor(u * (float)grid)), int2(0, 0), int2((int)grid - 1, (int)grid - 1));
         float4 cell_data = shape_points[cells0 + (uint)cell.y * grid + (uint)cell.x];
-        float2 from = float2((float)cell.x / (float)grid, ((float)cell.y + 0.5) / (float)grid);
+        // The middle of the cell: the place its inside flag is for (the middle of its left side is on the edge of a rectangle's first column; modified by ibis inc.).
+        float2 from = float2(((float)cell.x + 0.5) / (float)grid, ((float)cell.y + 0.5) / (float)grid);
         bool inside = cell_data.z > 0.5;
         float d = 1e20;
         uint edge_count = (uint)cell_data.y;
