@@ -1263,14 +1263,14 @@ float soft_phi(float z) {
 // The color transform of a picture: a kind and its coefficients (ibis K0119 stage 3). A new transform is a new case here.
 float4 apply_color_transform(uint kind, float color_params[12], float4 sample) {
     if (kind == 1u) {
-        // A 3 x 3 matrix (rows) and an offset; the colors are premultiplied by the alpha, so the offset is too.
+        // A 3 x 3 matrix (rows) and an offset on the straight colors (the sprite's colors are not multiplied by the alpha: the pipeline blends with the source's alpha); the alpha is kept.
         float3 rgb = sample.rgb;
         float3 out_rgb = float3(
             color_params[0] * rgb.x + color_params[1] * rgb.y + color_params[2] * rgb.z,
             color_params[3] * rgb.x + color_params[4] * rgb.y + color_params[5] * rgb.z,
             color_params[6] * rgb.x + color_params[7] * rgb.y + color_params[8] * rgb.z);
-        out_rgb += float3(color_params[9], color_params[10], color_params[11]) * sample.a;
-        return float4(clamp(out_rgb, 0.0, sample.a), sample.a);
+        out_rgb += float3(color_params[9], color_params[10], color_params[11]);
+        return float4(saturate(out_rgb), sample.a);
     }
     if (kind == 2u) {
         // An opacity from the color: the weighted sum of red, green, blue and a constant, kept between 0 and 1, multiplies the alpha.
