@@ -1689,7 +1689,7 @@ pub struct DirectXHeadlessRenderer {
 impl DirectXHeadlessRenderer {
     /// A renderer on the system's graphics device (WARP when there is none).
     pub fn new() -> Result<Self> {
-        let devices = DirectXDevices::new().context("Creating DirectX devices")?;
+        let devices = DirectXDevices::shared().context("Creating DirectX devices")?;
         Ok(Self {
             renderer: DirectXRenderer::new_headless(&devices)?,
         })

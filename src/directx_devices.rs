@@ -43,8 +43,27 @@ pub(crate) struct DirectXDevices {
     pub(crate) device_context: ID3D11DeviceContext,
 }
 
+/// The devices the platform made last, for the headless renderers of the same process to draw on (modified by ibis inc.: K0114, a headless renderer made a second and a third
+/// device of 12 to 18 ms each; a window of the app shares the platform's devices in the same way).
+static SHARED: std::sync::Mutex<Option<DirectXDevices>> = std::sync::Mutex::new(None);
+
 impl DirectXDevices {
+    /// The devices `new` made last, or new ones when there are none.
+    pub(crate) fn shared() -> Result<Self> {
+        let kept = SHARED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match kept {
+            Some(devices) => Ok(devices),
+            None => Self::new(),
+        }
+    }
+
     pub(crate) fn new() -> Result<Self> {
+        let made = Self::make()?;
+        *SHARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(made.clone());
+        Ok(made)
+    }
+
+    fn make() -> Result<Self> {
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =
             get_dxgi_factory(debug_layer_available).context("Creating DXGI factory")?;
