@@ -1,4 +1,5 @@
 // Modified by ibis inc. for ibisOffice (2026-11-18, GitHub issue #253): `WM_ERASEBKGND` is handled (nothing is erased).
+// Modified by ibis inc. for ibisOffice (2026-12-02, K0114 window memory): `WM_DESTROY` revokes the window's drag-and-drop registration (see `handle_destroy_msg`).
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Context as _;
@@ -7,7 +8,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::SystemServices::*,
+        System::{Ole::RevokeDragDrop, SystemServices::*},
         UI::{
             Controls::*,
             HiDpi::*,
@@ -351,6 +352,10 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
+        // The window's `IDropTarget` holds an `Rc` of this window until it is revoked. A window the user closes is destroyed by the system before `WindowsWindow::drop` runs, and by then
+        // `RevokeDragDrop` has no valid handle (0x80040102): the registration, the window's `Rc` and with it the renderer, the atlas and the swap chain (about 40 MB of GPU memory, 30 MB
+        // of the process's) were never released. The handle is still valid in `WM_DESTROY`.
+        unsafe { RevokeDragDrop(handle).ok() };
         let callback = { self.state.callbacks.close.take() };
         // Re-enable parent window if this was a modal dialog
         if let Some(parent_hwnd) = self.parent_hwnd {
