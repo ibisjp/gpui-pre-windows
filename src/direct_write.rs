@@ -647,6 +647,7 @@ impl DirectWriteState {
                 descent: cached.descent,
                 runs: cached.runs.clone(),
                 len: cached.len,
+                ligatures: Vec::new(),
             });
         }
         unsafe {
@@ -769,6 +770,7 @@ impl DirectWriteState {
                 descent,
                 runs,
                 len: text.len(),
+                ligatures: Vec::new(),
             })
         }
     }
