@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): an offscreen texture the device does not make leaves its pass undrawn instead of failing the frame, and `take_offscreen_failure` tells the window.
 // Modified by ibis inc. for ibisOffice (2026-11-29, GitHub issue #324): the offscreen passes that `Scene::retained_offscreens` names are kept for the next frame.
 // Modified by ibis inc. for ibisOffice (2026-11-18, GitHub issue #253): `resize` drops `current_target` and flushes the context before `ResizeBuffers`.
 // Modified by ibis inc. for ibisOffice (2026-11-08): offscreen passes and textured quads (a texture drawn through a 4x4 transform).
@@ -59,6 +60,8 @@ pub(crate) struct DirectXRenderer {
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
+    /// An offscreen pass whose texture could not be made since `take_offscreen_failure` was last asked (#324 R12).
+    offscreen_failed: bool,
 
     /// The render target being drawn to (the window's, or an offscreen pass's), which the path drawing returns to.
     current_target: Option<ID3D11RenderTargetView>,
@@ -274,6 +277,7 @@ impl DirectXRenderer {
             width: 1,
             height: 1,
             skip_draws: false,
+            offscreen_failed: false,
             current_target: None,
         })
     }
@@ -304,6 +308,7 @@ impl DirectXRenderer {
             width: 1,
             height: 1,
             skip_draws: false,
+            offscreen_failed: false,
             current_target: None,
         })
     }
@@ -469,7 +474,18 @@ impl DirectXRenderer {
             if pass.size.width.0 <= 0 || pass.size.height.0 <= 0 {
                 continue;
             }
-            let target = self.offscreen_target(pass.id.0, pass.size)?;
+            // A texture the device does not make (out of memory, over its largest size) leaves the pass undrawn, and its quads draw nothing, rather than the whole
+            // frame failing: the window is told (`take_offscreen_failure`) and paints its offscreens in place from the next frame (#324 R12).
+            let target = match self.offscreen_target(pass.id.0, pass.size) {
+                Ok(target) => target,
+                Err(error) => {
+                    if !self.offscreen_failed {
+                        log::warn!("offscreen pass {}: {error:#}", pass.id.0);
+                    }
+                    self.offscreen_failed = true;
+                    continue;
+                }
+            };
             used.push(pass.id.0);
             self.render_scene(&pass.scene, &Some(target), &[0.0f32; 4])?;
         }
@@ -530,6 +546,8 @@ impl DirectXRenderer {
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
+        // (A test's switch makes the device refuse it: `gpui::gpu_memory::fail_offscreen_textures`.)
+        anyhow::ensure!(!gpui::gpu_memory::offscreen_textures_fail(), "the offscreen texture was refused (fault injection)");
         let mut texture = None;
         unsafe { devices.device.CreateTexture2D(&desc, None, Some(&mut texture))? };
         let texture = texture.context("creating the offscreen texture")?;
@@ -619,6 +637,11 @@ impl DirectXRenderer {
             })?;
         }
         Ok(())
+    }
+
+    /// Whether an offscreen pass could not be drawn for want of its texture since the last call (#324 R12).
+    pub(crate) fn take_offscreen_failure(&mut self) -> bool {
+        std::mem::take(&mut self.offscreen_failed)
     }
 
     /// Render `scene` to an offscreen CPU image **without presenting** so
@@ -1716,6 +1739,10 @@ impl PlatformHeadlessRenderer for DirectXHeadlessRenderer {
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.renderer.sprite_atlas()
+    }
+
+    fn take_offscreen_failure(&mut self) -> bool {
+        self.renderer.take_offscreen_failure()
     }
 }
 

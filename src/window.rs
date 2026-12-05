@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `take_offscreen_failure` from the renderer.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::{
@@ -1042,6 +1043,11 @@ impl PlatformWindow for WindowsWindow {
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
             .log_err();
+    }
+
+    // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12).
+    fn take_offscreen_failure(&self) -> bool {
+        self.state.renderer.borrow_mut().take_offscreen_failure()
     }
 
     #[cfg(any(test, feature = "test-support"))]
