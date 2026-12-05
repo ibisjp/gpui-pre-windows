@@ -12,7 +12,7 @@ use windows::Win32::Graphics::{
 
 use gpui::{
     AtlasBackend, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTextureList,
-    AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
+    AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size, point, size,
 };
 
 pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
@@ -108,7 +108,13 @@ impl AtlasBackend for DirectXAtlasTextures {
             .allocate(size, kind)
             .ok_or_else(|| anyhow::anyhow!("failed to allocate"))?;
         let texture = self.texture(tile.texture_id);
-        texture.upload(&self.device_context, tile.bounds, bytes);
+        if texture.dedicated {
+            texture.upload(&self.device_context, tile.bounds, bytes);
+        } else {
+            // The tile with its ring of transparent pixels (`TILE_GUTTER`), written whole: what a freed tile left there is cleared.
+            let (padded, padded_bytes) = with_gutter(tile.bounds, bytes, texture.bytes_per_pixel as usize);
+            texture.upload(&self.device_context, padded, &padded_bytes);
+        }
         Ok(tile)
     }
 
@@ -285,15 +291,18 @@ impl DirectXAtlasTexture {
         if self.dedicated && self.live_atlas_keys > 0 {
             return None;
         }
-        let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
+        // A tile of a shared texture has a ring of transparent pixels round it: a sprite sampled between pixels (the linear sampler) reads its own tile's
+        // edge and the ring, never the tile next to it, which depends on the order the tiles were made in.
+        let gutter = if self.dedicated { 0 } else { TILE_GUTTER };
+        let allocation = self.allocator.allocate(device_size_to_etagere(size + size_all(2 * gutter)))?;
         let tile = AtlasTile {
             texture_id: self.id,
             tile_id: allocation.id.into(),
             bounds: Bounds {
-                origin: etagere_point_to_device(allocation.rectangle.min),
+                origin: etagere_point_to_device(allocation.rectangle.min) + point(DevicePixels(gutter), DevicePixels(gutter)),
                 size,
             },
-            padding: 0,
+            padding: gutter as u32,
         };
         self.live_atlas_keys += 1;
         // The region the tile takes is the graphics memory recorded (a picture's own texture: the picture's bytes).
@@ -352,6 +361,32 @@ impl DirectXAtlasTexture {
     fn is_unreferenced(&mut self) -> bool {
         self.live_atlas_keys == 0
     }
+}
+
+/// The transparent pixels round each tile of a shared texture (modified by ibis inc., ibisOffice #372: a glyph drawn between pixels took in an edge of the glyph
+/// next to it in the texture, so the same file exported twice differed in a few pixels when the glyphs had been made in another order).
+const TILE_GUTTER: i32 = 1;
+
+fn size_all(n: i32) -> Size<DevicePixels> {
+    Size { width: DevicePixels(n), height: DevicePixels(n) }
+}
+
+/// The tile's region with its gutter, and its bytes with zeros round them.
+fn with_gutter(bounds: Bounds<DevicePixels>, bytes: &[u8], bytes_per_pixel: usize) -> (Bounds<DevicePixels>, Vec<u8>) {
+    let g = TILE_GUTTER;
+    let (w, h) = (bounds.size.width.0.max(0) as usize, bounds.size.height.0.max(0) as usize);
+    let (pw, ph) = (w + 2 * g as usize, h + 2 * g as usize);
+    let mut out = vec![0u8; pw * ph * bytes_per_pixel];
+    for row in 0..h {
+        let from = row * w * bytes_per_pixel;
+        if from + w * bytes_per_pixel > bytes.len() {
+            break;
+        }
+        let to = ((row + g as usize) * pw + g as usize) * bytes_per_pixel;
+        out[to..to + w * bytes_per_pixel].copy_from_slice(&bytes[from..from + w * bytes_per_pixel]);
+    }
+    let padded = Bounds { origin: bounds.origin - point(DevicePixels(g), DevicePixels(g)), size: size(DevicePixels(pw as i32), DevicePixels(ph as i32)) };
+    (padded, out)
 }
 
 fn device_size_to_etagere(size: Size<DevicePixels>) -> etagere::Size {
