@@ -452,6 +452,9 @@ mod tests {
 
     #[test]
     fn test_remove_deallocates_tile_space_for_reuse() {
+        // Its tiles are counted in the process's graphics memory record too (modified by ibis inc.: it ran beside the tests that read the record and
+        // made them fail now and then).
+        let _one_at_a_time = MEMORY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(atlas) = create_atlas() else {
             return;
         };
