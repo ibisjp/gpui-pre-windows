@@ -1354,6 +1354,35 @@ PolychromeSpriteVertexOutput polychrome_sprite_vertex(uint vertex_id: SV_VertexI
     return output;
 }
 
+// A texel of a picture with its grayscale and color transform.
+float4 transformed_texel(PolychromeSprite sprite, int2 texel) {
+    float4 c = t_sprite.Load(int3(texel, 0));
+    if (sprite.grayscale != 0u) {
+        c = float4(dot(c.rgb, GRAYSCALE_FACTORS).xxx, c.a);
+    }
+    return apply_color_transform(sprite.color_kind, sprite.color_params, c);
+}
+
+// The opacity of a color made transparent (kinds 2 and 5: a color cleared, a matrix with an opacity from the color) is worked out on each of the four texels before they are blended, as Office clears the picture's own pixels before it is scaled: blended first, the cleared color's neighbours mixed with it made a fringe of colors that are not cleared (ibis #365; modified by ibis inc.).
+// The four texels' colors are weighted by their opacity (premultiplied) and by the bilinear weights of `uv`, inside the tile.
+float4 transformed_bilinear(PolychromeSprite sprite, float2 uv, float2 atlas_size) {
+    int2 lo = sprite.tile.bounds.origin;
+    int2 hi = lo + max(sprite.tile.bounds.size, int2(1, 1)) - int2(1, 1);
+    float2 p = uv * atlas_size - 0.5;
+    float2 base = floor(p);
+    float2 f = p - base;
+    int2 i0 = int2(base);
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    for (int dy = 0; dy < 2; dy++) {
+        for (int dx = 0; dx < 2; dx++) {
+            float4 c = transformed_texel(sprite, clamp(i0 + int2(dx, dy), lo, hi));
+            float w = (dx == 0 ? 1.0 - f.x : f.x) * (dy == 0 ? 1.0 - f.y : f.y);
+            sum += float4(c.rgb * c.a, c.a) * w;
+        }
+    }
+    return sum.a > 1e-6 ? float4(sum.rgb / sum.a, sum.a) : float4(0.0, 0.0, 0.0, 0.0);
+}
+
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
     // Not outside the tile's own texels (half a texel in): a picture enlarged, or a turned one's edge, does not take the neighbouring tile's colors (ibis K0119).
@@ -1440,6 +1469,9 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
         color = float4(grayscale, sample.a);
     }
     color = apply_color_transform(sprite.color_kind, sprite.color_params, color);
+    if (sprite.color_kind == 2u || sprite.color_kind == 5u) {
+        color = transformed_bilinear(sprite, clamp(input.tile_position, tile_min, max(tile_min, tile_max)), atlas_size);
+    }
     color.a *= sprite.opacity * saturate(0.5 - distance) * soft_alpha;
     return color;
 }
