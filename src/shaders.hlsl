@@ -1275,7 +1275,8 @@ float4 apply_color_transform(uint kind, float color_params[16], float4 sample) {
     if (kind == 2u) {
         // An opacity from the color: the weighted sum of red, green, blue and a constant, kept between 0 and 1, multiplies the alpha.
         // (Only the opacity changes, as the sprite's own opacity does: the colors are as they are.)
-        float m = saturate(color_params[0] * sample.r + color_params[1] * sample.g + color_params[2] * sample.b + color_params[3]);
+        // (`color_params[4]`: a transparency after it, ibisOffice #365.)
+        float m = saturate(color_params[0] * sample.r + color_params[1] * sample.g + color_params[2] * sample.b + color_params[3]) * (1.0 - color_params[4]);
         return float4(sample.rgb, sample.a * m);
     }
     if (kind == 3u) {
