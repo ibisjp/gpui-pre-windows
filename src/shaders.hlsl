@@ -1146,21 +1146,40 @@ struct MonochromeSprite {
     Hsla color;
     AtlasTile tile;
     TransformationMatrix transformation;
+    // Modified by ibis inc. (#365): the turned rectangle the sprite is cut to (gpui's TurnedClip: its middle and half sides, then the cosine and sine of its turn).
+    Bounds clip_box;
+    Bounds clip_turn;
 };
 
 struct MonochromeSpriteVertexOutput {
     float4 position: SV_Position;
     float2 tile_position: POSITION;
     nointerpolation float4 color: COLOR;
-    float4 clip_distance: SV_ClipDistance;
+    float4 clip_distance: SV_ClipDistance0;
+    float4 turned_distance: SV_ClipDistance1;
 };
 
 struct MonochromeSpriteFragmentInput {
     float4 position: SV_Position;
     float2 tile_position: POSITION;
     nointerpolation float4 color: COLOR;
-    float4 clip_distance: SV_ClipDistance;
+    float4 clip_distance: SV_ClipDistance0;
+    float4 turned_distance: SV_ClipDistance1;
 };
+
+// Modified by ibis inc. (#365): how far a corner of the sprite (where it is drawn) is inside each side of the turned rectangle it is cut to (a distance is linear in the
+// position, so the clip is exact); all 1 when there is no cut (a half side below zero).
+float4 distance_from_turned_clip(float2 unit_vertex, Bounds bounds, TransformationMatrix transformation, Bounds clip_box, Bounds clip_turn) {
+    if (clip_box.size.x < 0.0 || clip_box.size.y < 0.0) {
+        return float4(1.0, 1.0, 1.0, 1.0);
+    }
+    float2 position = unit_vertex * bounds.size + bounds.origin;
+    float2 p = mul(position, transformation.rotation_scale) + transformation.translation;
+    float2 d = p - clip_box.origin;
+    float u = clip_turn.origin.x * d.x + clip_turn.origin.y * d.y;
+    float v = -clip_turn.origin.y * d.x + clip_turn.origin.x * d.y;
+    return float4(clip_box.size.x + u, clip_box.size.x - u, clip_box.size.y + v, clip_box.size.y - v);
+}
 
 StructuredBuffer<MonochromeSprite> mono_sprites: register(t1);
 
@@ -1179,6 +1198,7 @@ MonochromeSpriteVertexOutput monochrome_sprite_vertex(uint vertex_id: SV_VertexI
     output.tile_position = tile_position;
     output.color = color;
     output.clip_distance = clip_distance;
+    output.turned_distance = distance_from_turned_clip(unit_vertex, sprite.bounds, sprite.transformation, sprite.clip_box, sprite.clip_turn);
     return output;
 }
 
