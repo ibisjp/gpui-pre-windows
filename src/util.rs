@@ -105,7 +105,12 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     let (lock, name) = match style {
         CursorStyle::IBeam | CursorStyle::IBeamCursorForVerticalLayout => (&IBEAM, IDC_IBEAM),
         CursorStyle::Crosshair => (&CROSS, IDC_CROSS),
-        CursorStyle::PointingHand | CursorStyle::DragLink => (&HAND, IDC_HAND),
+        // Modified by ibis inc.: the open and the closed hand (CSS `grab`, `grabbing`) are Windows' hand, its only one, instead of the
+        // arrow (ibisOffice K0142: the rotation handle of a shape asks for the open hand).
+        CursorStyle::PointingHand
+        | CursorStyle::DragLink
+        | CursorStyle::OpenHand
+        | CursorStyle::ClosedHand => (&HAND, IDC_HAND),
         CursorStyle::ResizeLeft
         | CursorStyle::ResizeRight
         | CursorStyle::ResizeLeftRight
@@ -118,7 +123,9 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
         CursorStyle::ResizeUpRightDownLeft => (&SIZENESW, IDC_SIZENESW),
         CursorStyle::OperationNotAllowed => (&NO, IDC_NO),
         CursorStyle::Move => (&SIZEALL, IDC_SIZEALL),
-        _ => (&ARROW, IDC_ARROW),
+        // Modified by ibis inc.: every kind is named, so a new one is not the arrow unseen. Windows has no system cursor for a copy or
+        // a context menu (the copy arrow of a drag is drawn by OLE's drag loop, not one of IDC_*): the arrow.
+        CursorStyle::Arrow | CursorStyle::DragCopy | CursorStyle::ContextualMenu => (&ARROW, IDC_ARROW),
     };
     Some(
         *(*lock.get_or_init(|| {
@@ -191,4 +198,22 @@ where
             .log_err();
     }
     result
+}
+
+// Modified by ibis inc.: the cursors of the hands (ibisOffice K0142).
+#[cfg(test)]
+mod cursor_tests {
+    use super::load_cursor;
+    use gpui::CursorStyle;
+
+    /// The open and the closed hand are Windows' hand (the pointing one's handle), not the arrow.
+    #[test]
+    fn the_hands_are_the_windows_hand() {
+        let hand = load_cursor(CursorStyle::PointingHand).map(|c| c.0);
+        let arrow = load_cursor(CursorStyle::Arrow).map(|c| c.0);
+        assert_ne!(hand, arrow);
+        assert_eq!(load_cursor(CursorStyle::OpenHand).map(|c| c.0), hand);
+        assert_eq!(load_cursor(CursorStyle::ClosedHand).map(|c| c.0), hand);
+        assert_eq!(load_cursor(CursorStyle::DragCopy).map(|c| c.0), arrow);
+    }
 }
