@@ -685,6 +685,31 @@ impl PlatformWindow for WindowsWindow {
             .detach();
     }
 
+    // Added by ibis inc. (2026-12-07, K0191): the window's top left at `origin` (logical), its size kept.
+    fn move_to(&mut self, origin: Point<Pixels>) {
+        let hwnd = self.0.hwnd;
+        let origin = origin.to_device_pixels(self.scale_factor());
+
+        self.0
+            .executor
+            .spawn(async move {
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        origin.x.0,
+                        origin.y.0,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                    .context("unable to move the window")
+                    .log_err();
+                }
+            })
+            .detach();
+    }
+
     fn scale_factor(&self) -> f32 {
         self.state.scale_factor.get()
     }
