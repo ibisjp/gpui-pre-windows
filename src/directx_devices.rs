@@ -43,10 +43,10 @@ pub(crate) struct DirectXDevices {
     pub(crate) device_context: ID3D11DeviceContext,
 }
 
-/// The devices a thread made last, for the headless renderers of that thread to draw on (modified by ibis inc.: K0114, a headless renderer made a second and a third device of
-/// 12 to 18 ms each; a window of the app shares the platform's devices in the same way). Modified again: the devices are kept for each thread, no longer one set for the process.
-/// The immediate context of a D3D11 device is not safe to use from two threads at once, and headless renderers of two threads (an export and a print, two exports of the MCP
-/// server, two tests) that shared it crashed the process (an access violation in 4 runs of 6).
+// The devices a thread made last, for the headless renderers of that thread to draw on (modified by ibis inc.: K0114, a headless renderer made a second and a third device of
+// 12 to 18 ms each; a window of the app shares the platform's devices in the same way). Modified again: the devices are kept for each thread, no longer one set for the process.
+// The immediate context of a D3D11 device is not safe to use from two threads at once, and headless renderers of two threads (an export and a print, two exports of the MCP
+// server, two tests) that shared it crashed the process (an access violation in 4 runs of 6).
 thread_local! {
     static SHARED: std::cell::RefCell<Option<DirectXDevices>> = const { std::cell::RefCell::new(None) };
 }
