@@ -688,7 +688,8 @@ impl PlatformWindow for WindowsWindow {
     // Added by ibis inc. (2026-12-07, K0191): the window's top left at `origin` (logical), its size kept.
     fn move_to(&mut self, origin: Point<Pixels>) {
         let hwnd = self.0.hwnd;
-        let origin = origin.to_device_pixels(self.scale_factor());
+        // Point has no to_device_pixels; a zero-sized Bounds converts its origin the same way (round(x * scale)).
+        let origin = gpui::bounds(origin, gpui::size(Pixels::ZERO, Pixels::ZERO)).to_device_pixels(self.scale_factor()).origin;
 
         self.0
             .executor
