@@ -1,6 +1,7 @@
 // Modified by ibis inc. for ibisOffice (2026-10-27): report DirectWrite font simulations for PDF/print.
 // Modified by ibis inc. for ibisOffice (2026-10-01): implemented `PlatformTextSystem::font_data`.
 // Modified by ibis inc. for ibisOffice (2026-10-12): `layout_line` keeps the lines it laid out, by text, size and font runs.
+// Modified by ibis inc. for ibisOffice (2026-12-08, GitHub issue #350 T35): the lines `layout_line` keeps are bounded by their bytes too (`LAYOUT_CACHE_BYTES`).
 // Modified by ibis inc. for ibisOffice (2026-10-28): `PlatformTextSystem::font_variations` (the axis values of a variable font's face).
 // Modified by ibis inc. for ibisOffice (2026-11-03): a color glyph with a COLR version 1 paint tree (gradients) is drawn by Direct2D; `glyph_for_char` is `None` for a character the font lacks.
 // Modified by ibis inc. for ibisOffice (2026-10-25): a face DirectWrite emboldens (a family without a bold face) keeps the regular face's advances; `PlatformTextSystem::synthetic_style`.
@@ -104,6 +105,8 @@ struct DirectWriteState {
     /// to PDF lays out 430 000 cell texts of which 40 000 differ: the same
     /// text in the same font comes out the same, so it is laid out once.
     layout_cache: HashMap<LayoutKey, CachedLayout>,
+    /// The bytes the lines of `layout_cache` hold (`CachedLayout::bytes`), up to `LAYOUT_CACHE_BYTES`.
+    layout_cache_bytes: usize,
     /// The data of font files read for `font_data`, by their loader and
     /// reference key (a file is read once: a collection may be tens of MB).
     font_files: HashMap<(usize, Vec<u8>), Arc<Vec<u8>>>,
@@ -129,6 +132,26 @@ struct CachedLayout {
 
 /// The lines kept at most; the cache starts again when it is full.
 const LAYOUT_CACHE_LIMIT: usize = 200_000;
+
+/// The bytes the kept lines hold at most; the cache starts again when they would pass it (ibisOffice GitHub issue #350 T35). A line
+/// holds a glyph of every character and its text as the key (`CachedLayout::bytes`), so a cache counted by lines alone held a long
+/// text's glyphs whatever its length: a window whose long texts kept changing (a tool writing 1 KB into cells again and again) grew by
+/// 25 KB for every text it ever drew, up to 200,000 of them. A line of a cell's usual text (ten characters or so: 10 glyphs of 24
+/// bytes, a run, the key's text and runs and the table's entry) holds 300 to 400 bytes, so 200,000 of them are 60 to 80 MB: about
+/// this much, and the sheets the count was made for keep what they kept.
+const LAYOUT_CACHE_BYTES: usize = 64 << 20;
+
+impl CachedLayout {
+    /// What a kept line holds: its glyphs and runs, and the key's text and runs.
+    fn bytes(&self, key: &LayoutKey) -> usize {
+        let glyphs: usize = self.runs.iter().map(|run| run.glyphs.capacity() * std::mem::size_of::<ShapedGlyph>()).sum();
+        glyphs
+            + self.runs.capacity() * std::mem::size_of::<ShapedRun>()
+            + key.text.capacity()
+            + key.runs.capacity() * std::mem::size_of::<(usize, usize)>()
+            + std::mem::size_of::<(LayoutKey, CachedLayout)>()
+    }
+}
 
 impl GPUState {
     fn new(directx_devices: &DirectXDevices) -> Result<Self> {
@@ -269,6 +292,7 @@ impl DirectWriteTextSystem {
                 font_info_cache: HashMap::default(),
                 layout_line_scratch: Vec::new(),
                 layout_cache: HashMap::default(),
+                layout_cache_bytes: 0,
                 font_files: HashMap::default(),
             }),
         })
@@ -750,19 +774,22 @@ impl DirectWriteState {
             )?;
             let width = px(renderer_context.width);
 
-            if self.layout_cache.len() >= LAYOUT_CACHE_LIMIT {
+            let cached = CachedLayout {
+                width,
+                ascent,
+                descent,
+                runs: runs.clone(),
+                len: text.len(),
+            };
+            let bytes = cached.bytes(&key);
+            if self.layout_cache.len() >= LAYOUT_CACHE_LIMIT
+                || self.layout_cache_bytes + bytes > LAYOUT_CACHE_BYTES
+            {
                 self.layout_cache.clear();
+                self.layout_cache_bytes = 0;
             }
-            self.layout_cache.insert(
-                key,
-                CachedLayout {
-                    width,
-                    ascent,
-                    descent,
-                    runs: runs.clone(),
-                    len: text.len(),
-                },
-            );
+            self.layout_cache_bytes += bytes;
+            self.layout_cache.insert(key, cached);
             Ok(LineLayout {
                 font_size,
                 width,
