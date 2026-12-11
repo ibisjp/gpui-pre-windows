@@ -1,4 +1,5 @@
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `take_offscreen_failure` from the renderer.
+// Modified by ibis inc. for ibisOffice (2026-12-12, K0233 R13b): preserve maximized state across minimize via `WPF_RESTORETOMAXIMIZED` in `calculate_window_bounds`.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::{
@@ -237,7 +238,9 @@ impl WindowsWindowState {
                 &self.border_offset,
                 self.scale_factor.get(),
             ),
-            placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
+            placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
+                || (placement.showCmd == SW_SHOWMINIMIZED.0 as u32
+                    && (placement.flags.0 & WPF_RESTORETOMAXIMIZED.0) != 0),
         )
     }
 

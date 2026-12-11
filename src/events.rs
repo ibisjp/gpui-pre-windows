@@ -1,5 +1,6 @@
 // Modified by ibis inc. for ibisOffice (2026-11-18, GitHub issue #253): `WM_ERASEBKGND` is handled (nothing is erased).
 // Modified by ibis inc. for ibisOffice (2026-12-02, K0114 window memory): `WM_DESTROY` revokes the window's drag-and-drop registration (see `handle_destroy_msg`).
+// Modified by ibis inc. for ibisOffice (2026-12-12, K0233 R13b): ignore synthetic `WM_MOVE` while minimized (`IsIconic`) in `handle_move_msg`.
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Context as _;
@@ -199,6 +200,10 @@ impl WindowsWindowInner {
     }
 
     fn handle_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        // Minimizing a window sends WM_MOVE (-32000, -32000) before/alongside SIZE_MINIMIZED; ignore it just like handle_size_msg ignores SIZE_MINIMIZED.
+        if unsafe { IsIconic(handle).as_bool() } {
+            return Some(0);
+        }
         let origin = logical_point(
             lparam.signed_loword() as f32,
             lparam.signed_hiword() as f32,
