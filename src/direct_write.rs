@@ -5,6 +5,7 @@
 // Modified by ibis inc. for ibisOffice (2026-10-28): `PlatformTextSystem::font_variations` (the axis values of a variable font's face).
 // Modified by ibis inc. for ibisOffice (2026-11-03): a color glyph with a COLR version 1 paint tree (gradients) is drawn by Direct2D; `glyph_for_char` is `None` for a character the font lacks.
 // Modified by ibis inc. for ibisOffice (2026-10-25): a face DirectWrite emboldens (a family without a bold face) keeps the regular face's advances; `PlatformTextSystem::synthetic_style`.
+// Modified by ibis inc. for ibisOffice (2026-12-12, K0114): `DirectWriteTextSystem::new` takes `Option<&DirectXDevices>` and lazily creates `GPUState` only when rasterizing COLR v0 color glyphs, so headless text layout needs no Direct3D device.
 use std::{
     borrow::Cow,
     ffi::{c_uint, c_void},
@@ -15,7 +16,7 @@ use std::{
 use anyhow::{Context, Result};
 use collections::HashMap;
 use gpui_util::{ResultExt, maybe};
-use parking_lot::{RwLock, RwLockUpgradableReadGuard};
+use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use windows::{
     Win32::{
         Foundation::*,
@@ -94,7 +95,7 @@ struct GPUState {
 }
 
 struct DirectWriteState {
-    gpu_state: GPUState,
+    gpu_state: Mutex<Option<GPUState>>,
     system_font_collection: IDWriteFontCollection1,
     custom_font_collection: IDWriteFontCollection1,
     fonts: Vec<FontInfo>,
@@ -237,7 +238,7 @@ impl GPUState {
 }
 
 impl DirectWriteTextSystem {
-    pub(crate) fn new(directx_devices: &DirectXDevices) -> Result<Self> {
+    pub(crate) fn new(directx_devices: Option<&DirectXDevices>) -> Result<Self> {
         let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         // The `IDWriteInMemoryFontFileLoader` here is supported starting from
         // Windows 10 Creators Update, which consequently requires the entire
@@ -250,7 +251,10 @@ impl DirectWriteTextSystem {
         let locale = HSTRING::from_wide(&locale);
         let text_renderer = TextRendererWrapper::new(locale.clone());
 
-        let gpu_state = GPUState::new(directx_devices)?;
+        let gpu_state = Mutex::new(match directx_devices {
+            Some(devices) => Some(GPUState::new(devices)?),
+            None => None,
+        });
 
         let system_subpixel_rendering = get_system_subpixel_rendering();
         let system_ui_font_name = get_system_ui_font_name();
@@ -300,6 +304,10 @@ impl DirectWriteTextSystem {
 
     pub(crate) fn handle_gpu_lost(&self, directx_devices: &DirectXDevices) -> Result<()> {
         self.state.write().handle_gpu_lost(directx_devices)
+    }
+
+    pub(crate) fn clear_gpu_state(&self) {
+        *self.state.read().gpu_state.lock() = None;
     }
 }
 
@@ -1156,6 +1164,13 @@ impl DirectWriteState {
             )
         }?;
 
+        let mut gpu_guard = self.gpu_state.lock();
+        if gpu_guard.is_none() {
+            let devices = DirectXDevices::shared().context("Creating DirectX devices for color glyph")?;
+            *gpu_guard = Some(GPUState::new(&devices)?);
+        }
+        let gpu_state = gpu_guard.as_ref().unwrap();
+
         let mut glyph_layers = Vec::new();
         let mut alpha_data = Vec::new();
         loop {
@@ -1205,7 +1220,7 @@ impl DirectWriteState {
                     };
                     let bounds = bounds(point(color_bounds.left, color_bounds.top), color_size);
                     glyph_layers.push(GlyphLayerTexture::new(
-                        &self.gpu_state,
+                        gpu_state,
                         run_color,
                         bounds,
                         &alpha_data,
@@ -1220,8 +1235,6 @@ impl DirectWriteState {
                 break;
             }
         }
-
-        let gpu_state = &self.gpu_state;
 
         let render_target_texture = {
             let mut texture = None;
@@ -1637,10 +1650,14 @@ impl DirectWriteState {
     }
 
     fn handle_gpu_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
-        try_to_recover_from_device_lost(|| {
-            GPUState::new(directx_devices).context("Recreating GPU state for DirectWrite")
-        })
-        .map(|gpu_state| self.gpu_state = gpu_state)
+        let mut gpu_guard = self.gpu_state.lock();
+        if gpu_guard.is_some() {
+            let recreated = try_to_recover_from_device_lost(|| {
+                GPUState::new(directx_devices).context("Recreating GPU state for DirectWrite")
+            })?;
+            *gpu_guard = Some(recreated);
+        }
+        Ok(())
     }
 }
 
@@ -2411,7 +2428,7 @@ mod tests {
     fn color_emoji_paint_tree_is_drawn_in_colour() -> Result<()> {
         unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).ok().ok() };
         let devices = DirectXDevices::new()?;
-        let text_system = DirectWriteTextSystem::new(&devices)?;
+        let text_system = DirectWriteTextSystem::new(Some(&devices))?;
         let font_id = text_system.font_id(&Font { family: "Segoe UI Emoji".into(), ..Default::default() })?;
         let glyph_id = text_system.glyph_for_char(font_id, '🎈').expect("a balloon");
         let params = RenderGlyphParams {
@@ -2455,7 +2472,7 @@ mod tests {
     #[test]
     fn color_emoji_rasterization_is_stable_across_batches() -> Result<()> {
         let devices = DirectXDevices::new()?;
-        let text_system = DirectWriteTextSystem::new(&devices)?;
+        let text_system = DirectWriteTextSystem::new(Some(&devices))?;
 
         let font = Font {
             family: "Segoe UI Emoji".into(),

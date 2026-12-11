@@ -67,6 +67,15 @@ impl DirectXDevices {
         Ok(made)
     }
 
+    /// Modified by ibis inc. (2026-12-12, K0114): drop this thread's cached DirectX devices
+    /// before `OleUninitialize` / process exit so D3D11/DXGI COM objects are never released from
+    /// TLS destructors under the Windows loader lock.
+    pub(crate) fn clear_shared() {
+        SHARED.with(|shared| {
+            *shared.borrow_mut() = None;
+        });
+    }
+
     fn make() -> Result<Self> {
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =

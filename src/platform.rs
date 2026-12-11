@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-12, K0114): `WindowsPlatform::new(true)` creates `DirectWriteTextSystem` without `DirectXDevices::new()` so headless text layout and vector PDF export skip Direct3D initialization.
 use std::{
     cell::{Cell, RefCell},
     ffi::{OsStr, OsString},
@@ -168,7 +169,7 @@ impl WindowsPlatform {
         let (directx_devices, text_system, direct_write_text_system) = if !headless {
             let devices = DirectXDevices::new().context("Creating DirectX devices")?;
             let dw_text_system = Arc::new(
-                DirectWriteTextSystem::new(&devices)
+                DirectWriteTextSystem::new(None)
                     .context("Error creating DirectWriteTextSystem")?,
             );
             (
@@ -177,10 +178,14 @@ impl WindowsPlatform {
                 Some(dw_text_system),
             )
         } else {
+            let dw_text_system = Arc::new(
+                DirectWriteTextSystem::new(None)
+                    .context("Error creating DirectWriteTextSystem")?,
+            );
             (
                 None,
-                Arc::new(gpui::NoopTextSystem::new()) as Arc<dyn PlatformTextSystem>,
-                None,
+                dw_text_system.clone() as Arc<dyn PlatformTextSystem>,
+                Some(dw_text_system),
             )
         };
 
@@ -1275,6 +1280,10 @@ impl WindowsPlatformInner {
 
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
+        if let Some(ts) = &self.direct_write_text_system {
+            ts.clear_gpu_state();
+        }
+        DirectXDevices::clear_shared();
         unsafe {
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
                 // SAFETY: notification was returned by RegisterSuspendResumeNotification.
