@@ -58,9 +58,11 @@ pub struct WindowsWindowState {
     pub callbacks: Callbacks,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
-    /// Modified by ibis inc. (2026-11-14, issue 202): set while `discard_marked_text` cancels the IME composition, so the
-    /// messages it sends back are not passed to the input handler (the app has taken the composing text in already).
-    pub ime_discarding: Cell<bool>,
+    /// Modified by ibis inc. (2026-12-13, K0168): set while `complete_ime_composition` notifies the IME
+    /// with `CPS_COMPLETE`, so any synchronous `WM_IME_COMPOSITION` carrying `GCS_RESULTSTR` is captured
+    /// into `ime_completed_text` without re-entering GPUI's `AppCell`.
+    pub ime_completing: Cell<bool>,
+    pub ime_completed_text: RefCell<Option<String>>,
     /// Modified by ibis inc.: whether the focused text runs top to bottom.
     pub ime_vertical: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -179,7 +181,8 @@ impl WindowsWindowState {
             callbacks,
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
-            ime_discarding: Cell::new(false),
+            ime_completing: Cell::new(false),
+            ime_completed_text: RefCell::new(None),
             ime_vertical: Cell::new(false),
             pending_surrogate: Cell::new(pending_surrogate),
             last_reported_modifiers: Cell::new(last_reported_modifiers),
@@ -1104,9 +1107,10 @@ impl PlatformWindow for WindowsWindow {
         self.0.update_ime_position(self.0.hwnd, caret);
     }
 
-    // Modified by ibis inc. for ibisOffice (2026-11-14): ends the IME's composition session (issue 202).
-    fn discard_marked_text(&self) {
-        self.0.discard_ime_composition(self.0.hwnd);
+    // Modified by ibis inc. for ibisOffice (2026-12-13, K0168): asks the Windows IME to complete
+    // the active composition (`CPS_COMPLETE`) and returns any synchronous result string.
+    fn complete_ime_composition(&self) -> Option<String> {
+        self.0.complete_ime_composition(self.0.hwnd)
     }
 
     // Modified by ibis inc.: the IME is told whether the text is vertical.

@@ -846,28 +846,48 @@ impl WindowsWindowInner {
         Some(total as isize)
     }
 
-    /// Modified by ibis inc. (2026-11-14, issue 202): cancels the IME's composition (`CPS_CANCEL`) without telling the input
-    /// handler, as macOS `discardMarkedText` does. The app has already taken the composing text in (and moved to another
-    /// cell), so the `WM_IME_COMPOSITION` messages sent back by the cancel are swallowed instead of putting text or an
-    /// empty replacement into the place now being edited.
-    pub(crate) fn discard_ime_composition(&self, handle: HWND) {
+    /// Modified by ibis inc. (2026-12-13, K0168): asks the Windows IME to complete the active composition
+    /// via `ImmNotifyIME(..., NI_COMPOSITIONSTR, CPS_COMPLETE, 0)` before focus moves. Any synchronous
+    /// `WM_IME_COMPOSITION` carrying `GCS_RESULTSTR` emitted during `ImmNotifyIME` is captured here
+    /// without re-entering GPUI's `AppCell` and returned to the caller so it commits to the original target.
+    pub(crate) fn complete_ime_composition(&self, handle: HWND) -> Option<String> {
         if unsafe { GetFocus() } != handle {
-            return;
+            return None;
         }
         let Some(ctx) = ImeContext::get(handle) else {
-            return;
+            return None;
         };
-        self.state.ime_discarding.set(true);
+        *self.state.ime_completed_text.borrow_mut() = None;
+        self.state.ime_completing.set(true);
         unsafe {
-            ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, CPS_CANCEL, 0)
+            ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, CPS_COMPLETE, 0)
                 .ok()
                 .log_err();
         }
-        self.state.ime_discarding.set(false);
+        self.state.ime_completing.set(false);
+        self.state
+            .ime_completed_text
+            .borrow_mut()
+            .take()
+            .filter(|s| !s.is_empty())
     }
 
     fn handle_ime_composition(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
-        if self.state.ime_discarding.get() {
+        if self.state.ime_completing.get() {
+            let lparam_bits = lparam.0 as u32;
+            if lparam_bits & GCS_RESULTSTR.0 > 0
+                && let Some(ctx) = ImeContext::get(handle)
+                && let Some(comp_result) = parse_ime_composition_string(*ctx, GCS_RESULTSTR)
+            {
+                let text = String::from_utf16_lossy(&comp_result);
+                if !text.is_empty() {
+                    let mut buf = self.state.ime_completed_text.borrow_mut();
+                    match buf.as_mut() {
+                        Some(existing) => existing.push_str(&text),
+                        None => *buf = Some(text),
+                    }
+                }
+            }
             return Some(0);
         }
         let ctx = ImeContext::get(handle)?;
