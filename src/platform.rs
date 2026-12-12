@@ -1421,18 +1421,45 @@ fn file_open_dialog(
         dialog_options |= FOS_PICKFOLDERS;
     }
 
+    // Keep filter HSTRING buffers alive across SetFileTypes and Show (modified by ibis inc.: K0189 D2-A).
+    let filter_names: Vec<HSTRING> = options
+        .filters
+        .iter()
+        .map(|f| HSTRING::from(f.label.as_ref()))
+        .collect();
+    let filter_specs_str: Vec<HSTRING> = options
+        .filters
+        .iter()
+        .map(|f| {
+            let patterns: Vec<String> = f
+                .extensions
+                .iter()
+                .filter(|e| !e.is_empty())
+                .map(|e| format!("*.{e}"))
+                .collect();
+            if patterns.is_empty() {
+                HSTRING::from("*.*")
+            } else {
+                HSTRING::from(patterns.join(";"))
+            }
+        })
+        .collect();
+
     unsafe {
         folder_dialog.SetOptions(dialog_options)?;
 
-        // The files of the given extensions are listed first; "*.*" is the second choice (modified by ibis inc.).
-        let types: Vec<String> = options.extensions.iter().filter(|e| !e.is_empty()).map(|e| format!("*.{e}")).collect();
-        if !types.is_empty() && !options.directories {
-            let name = HSTRING::from(options.extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(", "));
-            let spec = HSTRING::from(types.join(";"));
-            folder_dialog.SetFileTypes(&[
-                Common::COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(name.as_ptr()), pszSpec: windows::core::PCWSTR(spec.as_ptr()) },
-                Common::COMDLG_FILTERSPEC { pszName: windows::core::w!("*.*"), pszSpec: windows::core::w!("*.*") },
-            ])?;
+        // Register all named filter groups with index 1 selected by default (modified by ibis inc.: K0189 D2-A).
+        if !filter_names.is_empty() && !options.directories {
+            let specs: Vec<Common::COMDLG_FILTERSPEC> = filter_names
+                .iter()
+                .zip(&filter_specs_str)
+                .map(|(name, spec)| Common::COMDLG_FILTERSPEC {
+                    pszName: windows::core::PCWSTR(name.as_ptr()),
+                    pszSpec: windows::core::PCWSTR(spec.as_ptr()),
+                })
+                .collect();
+            folder_dialog.SetFileTypes(&specs)?;
+            folder_dialog.SetFileTypeIndex(1)?;
         }
 
         if let Some(prompt) = options.prompt {
