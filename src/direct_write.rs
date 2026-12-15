@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-16, K0129): the glyphs of right to left runs are given from the left, where DirectWrite draws them, and the runs of a line in the order they are seen.
 // Modified by ibis inc. for ibisOffice (2026-10-27): report DirectWrite font simulations for PDF/print.
 // Modified by ibis inc. for ibisOffice (2026-10-01): implemented `PlatformTextSystem::font_data`.
 // Modified by ibis inc. for ibisOffice (2026-10-12): `layout_line` keeps the lines it laid out, by text, size and font runs.
@@ -680,6 +681,7 @@ impl DirectWriteState {
                 runs: cached.runs.clone(),
                 len: cached.len,
                 ligatures: Vec::new(),
+                bidi: Vec::new(),
             });
         }
         unsafe {
@@ -772,6 +774,7 @@ impl DirectWriteState {
                 components,
                 index_converter: StringIndexConverter::new(text),
                 runs: &mut runs,
+                levels: Vec::new(),
                 width: 0.0,
             };
             text_layout.Draw(
@@ -781,6 +784,8 @@ impl DirectWriteState {
                 0.0,
             )?;
             let width = px(renderer_context.width);
+            let levels = std::mem::take(&mut renderer_context.levels);
+            place_runs_as_seen(&mut runs, &levels);
 
             let cached = CachedLayout {
                 width,
@@ -806,6 +811,7 @@ impl DirectWriteState {
                 runs,
                 len: text.len(),
                 ligatures: Vec::new(),
+                bidi: Vec::new(),
             })
         }
     }
@@ -1767,7 +1773,43 @@ struct RendererContext<'t, 'a, 'b> {
     components: &'a DirectWriteComponents,
     index_converter: StringIndexConverter<'a>,
     runs: &'b mut Vec<ShapedRun>,
+    /// The bidi level and the width of each of `runs`.
+    levels: Vec<(u32, f32)>,
     width: f32,
+}
+
+/// Puts the runs of a line, which DirectWrite draws in the order of the text, in the order they are seen from the left (UAX #9, rule L2: from the highest level to the lowest odd one, what stands together at
+/// that level or above is reversed), each with the width it was given.
+fn place_runs_as_seen(runs: &mut Vec<ShapedRun>, levels: &[(u32, f32)]) {
+    let highest = levels.iter().map(|(level, _)| *level).max().unwrap_or(0);
+    if highest == 0 {
+        return;
+    }
+    let mut starts = Vec::with_capacity(levels.len());
+    let mut x = 0.0;
+    for (_, width) in levels {
+        starts.push(x);
+        x += width;
+    }
+    let mut seen: Vec<usize> = (0..levels.len()).collect();
+    for level in (1..=highest).rev() {
+        for together in seen.chunk_by_mut(|a, b| (levels[*a].0 >= level) == (levels[*b].0 >= level)) {
+            if levels[together[0]].0 >= level {
+                together.reverse();
+            }
+        }
+    }
+    let mut unplaced: Vec<Option<ShapedRun>> = std::mem::take(runs).into_iter().map(Some).collect();
+    let mut x = 0.0;
+    for ix in seen {
+        if let Some(mut run) = unplaced[ix].take() {
+            for glyph in &mut run.glyphs {
+                glyph.position.x += px(x - starts[ix]);
+            }
+            runs.push(run);
+        }
+        x += levels[ix].1;
+    }
 }
 
 #[derive(Debug)]
@@ -1956,6 +1998,12 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
         let mut utf16_idx = desc.textPosition as usize;
         let mut glyph_idx = 0;
         let mut glyphs = Vec::with_capacity(glyph_count);
+        let advance_of = |ix: usize| glyph_advances[ix] - widening.as_ref().map_or(0.0, |w| w[ix]);
+        // The glyphs of a right to left run (an odd bidi level) go to the left from its right edge, each with its origin after its advance, and their offsets go to the left too.
+        let right_to_left = glyphrun.bidiLevel % 2 == 1;
+        let run_start = context.width;
+        let run_width: f32 = (0..glyph_count).map(advance_of).sum();
+        let mut pen = if right_to_left { run_start + run_width } else { run_start };
         for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
             context.index_converter.advance_to_utf16_ix(utf16_idx);
             utf16_idx += cluster_utf16_len;
@@ -1968,19 +2016,35 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 let is_emoji =
                     color_font && is_color_glyph(font_face, id, &context.components.factory);
                 let this_glyph_idx = glyph_idx + cluster_glyph_idx;
+                let offset = glyph_offsets[this_glyph_idx].advanceOffset;
+                let x = if right_to_left {
+                    pen -= advance_of(this_glyph_idx);
+                    pen - offset
+                } else {
+                    let x = pen + offset;
+                    pen += advance_of(this_glyph_idx);
+                    x
+                };
                 glyphs.push(ShapedGlyph {
                     id,
                     position: point(
-                        px(context.width + glyph_offsets[this_glyph_idx].advanceOffset),
+                        px(x),
                         px(-glyph_offsets[this_glyph_idx].ascenderOffset),
                     ),
                     index: context.index_converter.utf8_ix,
                     is_emoji,
                 });
-                context.width += glyph_advances[this_glyph_idx] - widening.as_ref().map_or(0.0, |w| w[this_glyph_idx]);
             }
             glyph_idx += cluster_glyph_count;
         }
+        if right_to_left {
+            // From the left, the letter before the marks that stand on it.
+            let mut clusters: Vec<&[ShapedGlyph]> = glyphs.chunk_by(|a, b| a.index == b.index).collect();
+            clusters.reverse();
+            glyphs = clusters.concat();
+        }
+        context.width = run_start + run_width;
+        context.levels.push((glyphrun.bidiLevel, run_width));
         context.runs.push(ShapedRun { font_id, glyphs });
         Ok(())
     }
@@ -2383,6 +2447,29 @@ mod tests {
         D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+
+    /// The byte of the text each glyph shows, from the left (modified by ibis inc., K0129).
+    fn seen(text: &str) -> Vec<usize> {
+        unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).ok().ok() };
+        let devices = DirectXDevices::new().expect("the devices");
+        let text_system = DirectWriteTextSystem::new(Some(&devices)).expect("the text system");
+        let font_id = text_system.font_id(&gpui::font("Arial")).expect("Arial");
+        let line = text_system.layout_line(text, gpui::px(40.), &[gpui::FontRun { len: text.len(), font_id }]);
+        let glyphs: Vec<_> = line.runs.iter().flat_map(|run| run.glyphs.iter()).collect();
+        assert!(glyphs.is_sorted_by(|a, b| a.position.x <= b.position.x), "the glyphs are given from the left");
+        assert!(glyphs.iter().all(|glyph| glyph.position.x >= gpui::px(-1.) && glyph.position.x < line.width), "inside the line");
+        glyphs.iter().map(|glyph| glyph.index).collect()
+    }
+
+    #[test]
+    fn right_to_left_letters_are_given_from_the_left() {
+        // Arabic (letters that do not join the next one) and Hebrew, alone and between other words (K0129 O13).
+        assert_eq!(seen("\u{627}\u{62f}\u{631}\u{648}"), [6, 4, 2, 0]);
+        assert_eq!(seen("\u{5e9}\u{5dc}\u{5d5}\u{5dd}"), [6, 4, 2, 0]);
+        assert_eq!(seen("\u{5e9}\u{5dc} de"), [2, 0, 4, 5, 6]);
+        // The number after the Hebrew word stands at its left: a 12 \u{5d1}\u{5d0}.
+        assert_eq!(seen("a \u{5d0}\u{5d1} 12"), [0, 1, 7, 8, 6, 4, 2]);
+    }
 
     #[test]
     fn test_cluster_map() {
