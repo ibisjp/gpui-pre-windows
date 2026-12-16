@@ -2572,7 +2572,7 @@ mod tests {
         unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).ok().ok() };
         let text_system = DirectWriteTextSystem::new(None).expect("the text system");
         let mut wrong = Vec::new();
-        for font in every_style("Times New Roman") {
+        for font in ["Times New Roman", "Arial", "Calibri", "Segoe UI"].into_iter().flat_map(every_style) {
             // (Emoji have one face and take no style.)
             for (script, text) in SCRIPTS.into_iter().filter(|(script, _)| *script != "emoji") {
                 let font_id = text_system.font_id(&font).expect("the font");
@@ -2582,7 +2582,7 @@ mod tests {
                     let (data, index) = text_system.font_data(run.font_id).expect("the file");
                     let (class, italic) = os2(&data, index);
                     let asked = (font.weight == gpui::FontWeight::BOLD, font.style == gpui::FontStyle::Italic);
-                    let line = format!("{script} {asked:?}: file {class} {italic}, made {bold_made} {slant_made}");
+                    let line = format!("{} {script} {asked:?}: file {class} {italic}, made {bold_made} {slant_made}", font.family);
                     println!("{line}");
                     if asked != (bold_made != (class >= 600), slant_made != italic) {
                         wrong.push(line);
