@@ -1406,11 +1406,13 @@ float4 transformed_bilinear(PolychromeSprite sprite, float2 uv, float2 atlas_siz
 
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
-    // Not outside the tile's own texels (half a texel in): a picture enlarged, or a turned one's edge, does not take the neighbouring tile's colors (ibis K0119).
+    // Not outside the tile's own texels (half a texel in): a picture enlarged, or a turned one's edge, does not take the neighbouring tile's colors (ibis K0119); nor outside the part of a cropped picture that shows (uv_*): what was cut away gives no color to its edge (ibis K0192).
     float2 atlas_size;
     t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
-    float2 tile_min = (float2(sprite.tile.bounds.origin) + 0.5) / atlas_size;
-    float2 tile_max = (float2(sprite.tile.bounds.origin) + float2(sprite.tile.bounds.size) - 0.5) / atlas_size;
+    float2 shown_min = float2(sprite.tile.bounds.origin) + float2(sprite.uv_left, sprite.uv_top) * float2(sprite.tile.bounds.size);
+    float2 shown_max = shown_min + float2(sprite.uv_width, sprite.uv_height) * float2(sprite.tile.bounds.size);
+    float2 tile_min = (shown_min + 0.5) / atlas_size;
+    float2 tile_max = (shown_max - 0.5) / atlas_size;
     float4 sample = t_sprite.Sample(s_sprite, clamp(input.tile_position, tile_min, max(tile_min, tile_max)));
     float2 pixel = input.position.xy;
     if (sprite.rotation != 0.0) {
