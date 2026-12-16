@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-16, K0129): a run is drawn with the very face DirectWrite gave it (`DirectWriteState::font_of_run`), not with one looked up again by its name or by the address of a face let go of.
 // Modified by ibis inc. for ibisOffice (2026-12-16, K0129): the glyphs of right to left runs are given from the left, where DirectWrite draws them, and the runs of a line in the order they are seen.
 // Modified by ibis inc. for ibisOffice (2026-10-27): report DirectWrite font simulations for PDF/print.
 // Modified by ibis inc. for ibisOffice (2026-10-01): implemented `PlatformTextSystem::font_data`.
@@ -101,7 +102,10 @@ struct DirectWriteState {
     custom_font_collection: IDWriteFontCollection1,
     fonts: Vec<FontInfo>,
     font_to_font_id: HashMap<Font, FontId>,
-    font_info_cache: HashMap<usize, FontId>,
+    /// The fonts of `fonts` by what is quick to ask of a face, to look for an equal one in (`font_of_run`).
+    fonts_by_face: HashMap<FaceKey, Vec<FontId>>,
+    /// The faces the last runs came with, by address. Each is held here: the address of a face let go of is given to another one.
+    run_faces: HashMap<usize, (IDWriteFontFace3, FontId)>,
     layout_line_scratch: Vec<u16>,
     /// The lines laid out, by text, font size and font runs. A sheet printed
     /// to PDF lays out 430 000 cell texts of which 40 000 differ: the same
@@ -111,8 +115,36 @@ struct DirectWriteState {
     layout_cache_bytes: usize,
     /// The data of font files read for `font_data`, by their loader and
     /// reference key (a file is read once: a collection may be tens of MB).
-    font_files: HashMap<(usize, Vec<u8>), Arc<Vec<u8>>>,
+    /// The loader is held, so that its address is not given to another one.
+    font_files: HashMap<(usize, Vec<u8>), (IDWriteFontFileLoader, Arc<Vec<u8>>)>,
 }
+
+/// The index in the file, the simulations, the number of glyphs, the weight and the style of a face: equal faces have the same.
+type FaceKey = (u32, i32, u16, i32, i32);
+
+fn face_key(face: &IDWriteFontFace3) -> FaceKey {
+    unsafe { (face.GetIndex(), face.GetSimulations().0, face.GetGlyphCount(), face.GetWeight().0, face.GetStyle().0) }
+}
+
+/// Whether two faces are the same one: the file, the index in it, the simulations and the axis values, so that a glyph's number is the same glyph in both.
+fn same_face(a: &IDWriteFontFace3, b: &IDWriteFontFace3) -> bool {
+    if a.as_raw() == b.as_raw() {
+        return true;
+    }
+    match (a.cast::<IDWriteFontFace5>(), b.cast::<IDWriteFontFace5>()) {
+        (Ok(a), Ok(b)) => unsafe { a.Equals(&b).as_bool() },
+        // Before Windows 10 1709 there are no axis values to tell apart; the references say the file, the index and the simulations.
+        _ => unsafe {
+            match (a.GetFontFaceReference(), b.GetFontFaceReference()) {
+                (Ok(a), Ok(b)) => a.Equals(&b).as_bool(),
+                _ => false,
+            }
+        },
+    }
+}
+
+/// The faces of `run_faces` held at most; they are looked for again when it starts anew.
+const RUN_FACES_LIMIT: usize = 256;
 
 /// What a laid out line depends on: its text, the font size (as bits), and
 /// each run's font and length.
@@ -250,7 +282,7 @@ impl DirectWriteTextSystem {
         let mut locale = [0u16; LOCALE_NAME_MAX_LENGTH as usize];
         unsafe { GetUserDefaultLocaleName(&mut locale) };
         let locale = HSTRING::from_wide(&locale);
-        let text_renderer = TextRendererWrapper::new(locale.clone());
+        let text_renderer = TextRendererWrapper::new();
 
         let gpu_state = Mutex::new(match directx_devices {
             Some(devices) => Some(GPUState::new(devices)?),
@@ -294,7 +326,8 @@ impl DirectWriteTextSystem {
                 custom_font_collection,
                 fonts: Vec::new(),
                 font_to_font_id: HashMap::default(),
-                font_info_cache: HashMap::default(),
+                fonts_by_face: HashMap::default(),
+                run_faces: HashMap::default(),
                 layout_line_scratch: Vec::new(),
                 layout_cache: HashMap::default(),
                 layout_cache_bytes: 0,
@@ -420,11 +453,7 @@ impl DirectWriteState {
                     )
                 })?;
 
-            let font_id = FontId(this.fonts.len());
-            let font_face_key = info.font_face.cast::<IUnknown>().unwrap().as_raw().addr();
-            this.fonts.push(info);
-            this.font_info_cache.insert(font_face_key, font_id);
-            Some(font_id)
+            Some(this.add_font(info))
         };
 
         let mut font_id = select_font(self, font);
@@ -551,6 +580,43 @@ impl DirectWriteState {
         let direct_write_features = unsafe { factory.CreateTypography()? };
         apply_font_features(&direct_write_features, font_features)?;
         Ok(direct_write_features)
+    }
+
+    fn add_font(&mut self, info: FontInfo) -> FontId {
+        let font_id = FontId(self.fonts.len());
+        self.fonts_by_face.entry(face_key(&info.font_face)).or_default().push(font_id);
+        self.fonts.push(info);
+        font_id
+    }
+
+    /// The font whose face is `face`, the one DirectWrite laid a run out with. It may be none that was asked for: a script the font lacks is drawn with another face, which may be of the
+    /// same family, weight and style by name and yet of another file (Times New Roman Bold Italic has no Arabic: the bold, slanted by DirectWrite, stands in for it). The numbers of the
+    /// glyphs are that face's, so the face itself becomes the font.
+    fn font_of_run(&mut self, components: &DirectWriteComponents, face: &IDWriteFontFace3) -> Result<FontId> {
+        let address = face.as_raw().addr();
+        if let Some((_, font_id)) = self.run_faces.get(&address) {
+            return Ok(*font_id);
+        }
+        let known = self.fonts_by_face.get(&face_key(face)).and_then(|ids| ids.iter().copied().find(|id| same_face(&self.fonts[id.0].font_face, face)));
+        let font_id = match known {
+            Some(font_id) => font_id,
+            None => {
+                let family = get_name(unsafe { face.GetFamilyNames()? }, &components.locale)?;
+                let font_family_h = HSTRING::from(family.as_str());
+                let mut index = 0;
+                let mut exists = BOOL(0);
+                unsafe { self.custom_font_collection.FindFamilyName(&font_family_h, &mut index, &mut exists)? };
+                let font_collection = if exists.as_bool() { &self.custom_font_collection } else { &self.system_font_collection }.clone();
+                let features = unsafe { Self::generate_font_features(&components.factory, &FontFeatures::default())? };
+                let font_stretch = unsafe { face.GetStretch() };
+                self.add_font(FontInfo { font_family_h, font_stretch, font_face: face.clone(), features, fallbacks: None, font_collection })
+            }
+        };
+        if self.run_faces.len() >= RUN_FACES_LIMIT {
+            self.run_faces.clear();
+        }
+        self.run_faces.insert(address, (face.clone(), font_id));
+        Ok(font_id)
     }
 
     unsafe fn make_font_from_font_collection(
@@ -865,7 +931,7 @@ impl DirectWriteState {
                 loader.as_raw().addr(),
                 std::slice::from_raw_parts(key as *const u8, key_size as usize).to_vec(),
             );
-            if let Some(data) = self.font_files.get(&cache_key) {
+            if let Some((_, data)) = self.font_files.get(&cache_key) {
                 return Some((data.clone(), index));
             }
             let stream = loader.CreateStreamFromKey(key, key_size).log_err()?;
@@ -878,7 +944,7 @@ impl DirectWriteState {
             let data = std::slice::from_raw_parts(fragment as *const u8, size as usize).to_vec();
             stream.ReleaseFileFragment(context);
             let data = Arc::new(data);
-            self.font_files.insert(cache_key, data.clone());
+            self.font_files.insert(cache_key, (loader, data.clone()));
             Some((data, index))
         }
     }
@@ -1751,22 +1817,13 @@ struct GlyphLayerTextureParams {
 struct TextRendererWrapper(IDWriteTextRenderer);
 
 impl TextRendererWrapper {
-    fn new(locale_str: HSTRING) -> Self {
-        let inner = TextRenderer::new(locale_str);
-        TextRendererWrapper(inner.into())
+    fn new() -> Self {
+        TextRendererWrapper(TextRenderer.into())
     }
 }
 
 #[implement(IDWriteTextRenderer)]
-struct TextRenderer {
-    locale: HSTRING,
-}
-
-impl TextRenderer {
-    fn new(locale: HSTRING) -> Self {
-        TextRenderer { locale }
-    }
-}
+struct TextRenderer;
 
 struct RendererContext<'t, 'a, 'b> {
     text_system: &'t mut DirectWriteState,
@@ -1934,33 +1991,10 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             ));
         };
 
-        let font_face_key = font_face.cast::<IUnknown>().unwrap().as_raw().addr();
         let font_id = context
             .text_system
-            .font_info_cache
-            .get(&font_face_key)
-            .copied()
-            // in some circumstances, we might be getting served a FontFace that we did not create ourselves
-            // so create a new font from it and cache it accordingly. The usual culprit here seems to be Segoe UI Symbol
-            .map_or_else(
-                || {
-                    let font = font_face_to_font(font_face, &self.locale)
-                        .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
-                    let font_id = match context.text_system.font_to_font_id.get(&font) {
-                        Some(&font_id) => font_id,
-                        None => context
-                            .text_system
-                            .select_and_cache_font(context.components, &font)
-                            .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
-                    };
-                    context
-                        .text_system
-                        .font_info_cache
-                        .insert(font_face_key, font_id);
-                    windows::core::Result::Ok(font_id)
-                },
-                Ok,
-            )?;
+            .font_of_run(context.components, font_face)
+            .map_err(|error| Error::new(DWRITE_E_NOFONT, format!("Failed to create font: {error}")))?;
 
         let color_font = unsafe { font_face.IsColorFont().as_bool() };
 
@@ -2164,21 +2198,8 @@ fn font_style_to_dwrite(style: FontStyle) -> DWRITE_FONT_STYLE {
     }
 }
 
-fn font_style_from_dwrite(value: DWRITE_FONT_STYLE) -> FontStyle {
-    match value.0 {
-        0 => FontStyle::Normal,
-        1 => FontStyle::Italic,
-        2 => FontStyle::Oblique,
-        _ => unreachable!(),
-    }
-}
-
 fn font_weight_to_dwrite(weight: FontWeight) -> DWRITE_FONT_WEIGHT {
     DWRITE_FONT_WEIGHT(weight.0 as i32)
-}
-
-fn font_weight_from_dwrite(value: DWRITE_FONT_WEIGHT) -> FontWeight {
-    FontWeight(value.0 as f32)
 }
 
 fn get_font_names_from_collection(
@@ -2247,20 +2268,6 @@ fn simulated_bold_widening(font_face: &IDWriteFontFace3, glyph_ids: &[u16], em_s
         plain.GetDesignGlyphMetrics(glyph_ids.as_ptr(), glyph_ids.len() as u32, regular.as_mut_ptr(), false).ok()?;
         Some(emboldened.iter().zip(&regular).map(|(e, r)| ((e.advanceWidth as f32 - r.advanceWidth as f32) * scale).max(0.0)).collect())
     }
-}
-
-fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<Font> {
-    let localized_family_name = unsafe { font_face.GetFamilyNames().log_err() }?;
-    let family_name = get_name(localized_family_name, locale).log_err()?;
-    let weight = unsafe { font_face.GetWeight() };
-    let style = unsafe { font_face.GetStyle() };
-    Some(Font {
-        family: family_name.into(),
-        features: FontFeatures::default(),
-        weight: font_weight_from_dwrite(weight),
-        style: font_style_from_dwrite(style),
-        fallbacks: None,
-    })
 }
 
 // https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ne-dwrite-dwrite_font_feature_tag
@@ -2469,6 +2476,121 @@ mod tests {
         assert_eq!(seen("\u{5e9}\u{5dc} de"), [2, 0, 4, 5, 6]);
         // The number after the Hebrew word stands at its left: a 12 \u{5d1}\u{5d0}.
         assert_eq!(seen("a \u{5d0}\u{5d1} 12"), [0, 1, 7, 8, 6, 4, 2]);
+    }
+
+    /// The letters of the scripts a Latin typeface lacks (some of them), each drawn by itself: its glyph is the one the character has in the font.
+    const SCRIPTS: [(&str, &str); 8] = [
+        ("Arabic", "\u{627}\u{62f}\u{631}\u{648}"),
+        ("Hebrew", "\u{5d0}\u{5d1}\u{5d2}"),
+        ("Thai", "\u{e01}\u{e02}"),
+        ("Hindi", "\u{915}\u{916}"),
+        ("Hangul", "\u{ac00}\u{b098}"),
+        ("Japanese", "\u{3042}\u{4e9c}"),
+        ("symbols", "\u{2603}\u{2708}"),
+        ("emoji", "\u{1f388}\u{1f600}"),
+    ];
+
+    fn every_style(family: &str) -> Vec<Font> {
+        let mut fonts = Vec::new();
+        for weight in [gpui::FontWeight::NORMAL, gpui::FontWeight::BOLD] {
+            for style in [gpui::FontStyle::Normal, gpui::FontStyle::Italic] {
+                fonts.push(Font { family: family.to_string().into(), weight, style, ..Default::default() });
+            }
+        }
+        fonts
+    }
+
+    /// Lays `text` out, and says which letters are not drawn with the glyph they have in the font the run names.
+    fn wrong_letters(text_system: &DirectWriteTextSystem, font: &Font, text: &str, font_size: f32) -> Vec<String> {
+        let font_id = text_system.font_id(font).expect("the font");
+        let line = text_system.layout_line(text, px(font_size), &[gpui::FontRun { len: text.len(), font_id }]);
+        let mut wrong = Vec::new();
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                let ch = text[glyph.index..].chars().next().unwrap();
+                let own = text_system.glyph_for_char(run.font_id, ch);
+                if own != Some(glyph.id) {
+                    wrong.push(format!("{} {:?} {:?} {ch:?}: glyph {:?}, the font has {own:?}", font.family, font.weight, font.style, glyph.id));
+                }
+            }
+        }
+        wrong
+    }
+
+    /// K0129 (a), (b), (c): whatever the script, the weight and the style, and however often and in whatever order, with other faces made and let go of in between, the run's font is the one
+    /// its glyphs are numbered in. The fonts do not go on growing.
+    #[test]
+    fn k0129_a_run_names_the_font_its_glyphs_are_of() {
+        unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).ok().ok() };
+        let text_system = DirectWriteTextSystem::new(None).expect("the text system");
+        let fonts: Vec<Font> = ["Times New Roman", "Arial", "Calibri", "Segoe UI"].into_iter().flat_map(every_style).collect();
+        let mut wrong = Vec::new();
+        let mut count = 0;
+        for round in 0..12usize {
+            let mut cases: Vec<(usize, usize)> = (0..fonts.len()).flat_map(|f| (0..SCRIPTS.len()).map(move |t| (f, t))).collect();
+            // Another order each time, the same in every run of the test.
+            let step = [1, 37, 61, 5, 91, 23, 47, 73, 11, 101, 53, 85][round];
+            let n = cases.len();
+            cases = (0..n).map(|i| cases[(i * step + round) % n]).collect();
+            for (f, t) in cases {
+                // Another size each round, so that no line kept from before is given.
+                wrong.extend(wrong_letters(&text_system, &fonts[f], SCRIPTS[t].1, 20.0 + round as f32));
+            }
+            let made = text_system.state.read().fonts.len();
+            if round == 0 {
+                count = made;
+            }
+            assert_eq!(made, count, "round {round}: no more fonts than the first round made");
+            // Faces made and let go of: what takes the addresses that were free.
+            for family in ["Consolas", "Georgia", "Verdana", "Meiryo", "Yu Gothic"] {
+                let other = DirectWriteTextSystem::new(None).expect("another text system");
+                for font in every_style(family) {
+                    if let Ok(font_id) = other.font_id(&font) {
+                        other.layout_line(SCRIPTS[round % SCRIPTS.len()].1, px(20.0), &[gpui::FontRun { len: SCRIPTS[round % SCRIPTS.len()].1.len(), font_id }]);
+                    }
+                }
+            }
+        }
+        wrong.sort();
+        wrong.dedup();
+        assert!(wrong.is_empty(), "{} kinds:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The weight class and whether it is an italic face, from the OS/2 table of the font at `index` of the file.
+    fn os2(data: &[u8], index: u32) -> (u16, bool) {
+        let u16_at = |at: usize| u16::from_be_bytes([data[at], data[at + 1]]);
+        let u32_at = |at: usize| u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
+        let font = if &data[..4] == b"ttcf" { u32_at(12 + 4 * index as usize) } else { 0 };
+        let table = (0..u16_at(font + 4) as usize).map(|t| font + 12 + 16 * t).find(|at| &data[*at..*at + 4] == b"OS/2").expect("an OS/2 table");
+        let at = u32_at(table + 8);
+        (u16_at(at + 4), u16_at(at + 62) & 0x201 != 0)
+    }
+
+    /// K0129: a PDF has the file of the run's font and makes the bold and the slant the font says DirectWrite made. Together they give the style asked for, and not twice.
+    #[test]
+    fn k0129_the_file_and_the_made_style_give_the_style_asked_for() {
+        unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).ok().ok() };
+        let text_system = DirectWriteTextSystem::new(None).expect("the text system");
+        let mut wrong = Vec::new();
+        for font in every_style("Times New Roman") {
+            // (Emoji have one face and take no style.)
+            for (script, text) in SCRIPTS.into_iter().filter(|(script, _)| *script != "emoji") {
+                let font_id = text_system.font_id(&font).expect("the font");
+                let line = text_system.layout_line(text, px(20.0), &[gpui::FontRun { len: text.len(), font_id }]);
+                for run in &line.runs {
+                    let (bold_made, slant_made) = text_system.synthetic_style(run.font_id);
+                    let (data, index) = text_system.font_data(run.font_id).expect("the file");
+                    let (class, italic) = os2(&data, index);
+                    let asked = (font.weight == gpui::FontWeight::BOLD, font.style == gpui::FontStyle::Italic);
+                    let line = format!("{script} {asked:?}: file {class} {italic}, made {bold_made} {slant_made}");
+                    println!("{line}");
+                    if asked != (bold_made != (class >= 600), slant_made != italic) {
+                        wrong.push(line);
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
