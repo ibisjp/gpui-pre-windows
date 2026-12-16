@@ -1,5 +1,6 @@
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `take_offscreen_failure` from the renderer.
 // Modified by ibis inc. for ibisOffice (2026-12-12, K0233 R13b): preserve maximized state across minimize via `WPF_RESTORETOMAXIMIZED` in `calculate_window_bounds`.
+// Modified by ibis inc. for ibisOffice (2026-12-16, GitHub issue #445): a window asked to the front comes there without a made-up Alt where Windows lets it.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::{
@@ -868,6 +869,14 @@ impl PlatformWindow for WindowsWindow {
 
                     SetActiveWindow(hwnd).ok();
                     SetFocus(Some(hwnd)).ok();
+                }
+
+                // The window that is in front already, or may come there by itself (the program that was started last gave this one the right), needs no made-up key:
+                // the Alt below would open the key tips of a window that is in front. Modified by ibis inc. (ibisOffice #445)
+                unsafe {
+                    if GetForegroundWindow() == hwnd || (SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd) {
+                        return;
+                    }
                 }
 
                 // premium ragebait by windows, this is needed because the window
