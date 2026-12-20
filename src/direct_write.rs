@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-20, K0192): expose Win32 family names when DirectWrite groups a face under a synthesized family name not present in its OpenType Preferred Family Name (e.g. Eras Medium ITC -> Eras ITC), and fall back to any locale on WIN32_FAMILY_NAME lookup.
 // Modified by ibis inc. for ibisOffice (2026-12-16, K0129): a run is drawn with the very face DirectWrite gave it (`DirectWriteState::font_of_run`), not with one looked up again by its name or by the address of a face let go of.
 // Modified by ibis inc. for ibisOffice (2026-12-16, K0129): the glyphs of right to left runs are given from the left, where DirectWrite draws them, and the runs of a line in the order they are seen.
 // Modified by ibis inc. for ibisOffice (2026-10-27): report DirectWrite font simulations for PDF/print.
@@ -659,15 +660,20 @@ impl DirectWriteState {
         let mut by_win32 = false;
         if total_number == 0 {
             let value = HSTRING::from(family.as_str());
-            let property = DWRITE_FONT_PROPERTY {
-                propertyId: DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME,
-                propertyValue: PCWSTR(value.as_ptr()),
-                localeName: w!("en-us"),
-            };
-            if let Some(found) = unsafe { fontset.GetMatchingFonts2(&[property]).log_err() } {
-                font = found;
-                total_number = unsafe { font.GetFontCount() };
-                by_win32 = true;
+            for locale_name in [w!("en-us"), w!("")] {
+                let property = DWRITE_FONT_PROPERTY {
+                    propertyId: DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME,
+                    propertyValue: PCWSTR(value.as_ptr()),
+                    localeName: locale_name,
+                };
+                if let Some(found) = unsafe { fontset.GetMatchingFonts2(&[property]).log_err() }
+                    && unsafe { found.GetFontCount() } > 0
+                {
+                    font = found;
+                    total_number = unsafe { font.GetFontCount() };
+                    by_win32 = true;
+                    break;
+                }
             }
         }
         let mut order: Vec<u32> = (0..total_number).collect();
@@ -2219,11 +2225,23 @@ fn get_font_names_from_collection(
             let Some(family_name) = get_name(localized_family_name, locale).log_err() else {
                 continue;
             };
-            // The Win32 family names of the faces of another width than normal (Arial Narrow): Office lists them
-            // as typefaces of their own, and a document names them so.
+            // The Win32 family names of faces DirectWrite groups under another family name:
+            // - faces of another width than normal (Arial Narrow), or
+            // - faces without an OpenType preferred family name matching DirectWrite's synthesized family
+            //   name (e.g. Eras Medium ITC -> Eras ITC, Franklin Gothic Medium -> Franklin Gothic).
+            // Office lists them as typefaces of their own, and a document names them so.
             for font_index in 0..font_family.GetFontCount() {
                 let Some(font) = font_family.GetFont(font_index).log_err() else { continue };
-                if font.GetStretch() == DWRITE_FONT_STRETCH_NORMAL {
+                let has_matching_preferred = if font.GetStretch() == DWRITE_FONT_STRETCH_NORMAL {
+                    let mut pref = None;
+                    let mut pref_exists = windows::core::BOOL(0);
+                    font.GetInformationalStrings(DWRITE_INFORMATIONAL_STRING_PREFERRED_FAMILY_NAMES, &mut pref, &mut pref_exists).is_ok()
+                        && pref_exists.as_bool()
+                        && pref.and_then(|n| get_name(n, locale).log_err()).is_some_and(|p| p == family_name)
+                } else {
+                    false
+                };
+                if has_matching_preferred {
                     continue;
                 }
                 let mut names = None;
