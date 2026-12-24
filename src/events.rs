@@ -795,7 +795,7 @@ impl WindowsWindowInner {
     /// `IMR_RECONVERTSTRING`, first with no buffer (how many bytes it needs), then with one: the selected text goes in a
     /// `RECONVERTSTRING`, all of it being the part to convert. It then starts a composition with the converted text, which
     /// replaces the selection through `replace_and_mark_text_in_range`. Nothing is offered when nothing is selected or a
-    /// composition is running (the request is then left to the default handling).
+    /// composition is running (the request is then left to the default handling), nor of a password or a key (ibisOffice K0405).
     fn handle_ime_request(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         const IMR_RECONVERTSTRING_CMD: usize = 0x0004;
         const IMR_CONFIRMRECONVERTSTRING_CMD: usize = 0x0005;
@@ -808,7 +808,7 @@ impl WindowsWindowInner {
         }
         let text = self
             .with_input_handler(|input_handler| {
-                if input_handler.marked_text_range().is_some() {
+                if input_handler.marked_text_range().is_some() || input_handler.hides_text() {
                     return None;
                 }
                 let selection = input_handler.selected_text_range(false)?;
