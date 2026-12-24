@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-24, ibisOffice 0.8.13 ended while zooming a presentation of pictures): a texture the scene names and the atlas has not is left out of the frame (`gpui::gpu_memory::note_missing_texture`), not a panic.
 // Modified by ibis inc. (ibisOffice K0120): a picture wider or taller than 128 px has a texture of its own, of its own size, freed when the picture goes;
 // the graphics memory of the atlas is recorded by the region each tile takes, not by the whole texture.
 use etagere::BucketedAtlasAllocator;
@@ -59,10 +60,18 @@ impl DirectXAtlas {
     pub(crate) fn get_texture_view(
         &self,
         id: AtlasTextureId,
-    ) -> [Option<ID3D11ShaderResourceView>; 1] {
+    ) -> Option<[Option<ID3D11ShaderResourceView>; 1]> {
         let lock = self.0.lock();
-        let texture = lock.backend.texture(id);
-        texture.view.clone()
+        let textures = match id.kind {
+            AtlasTextureKind::Monochrome => &lock.backend.monochrome_textures,
+            AtlasTextureKind::Polychrome => &lock.backend.polychrome_textures,
+            AtlasTextureKind::Subpixel => &lock.backend.subpixel_textures,
+        };
+        let found = textures.textures.get(id.index as usize).and_then(|t| t.as_ref()).map(|t| t.view.clone());
+        if found.is_none() {
+            gpui::gpu_memory::note_missing_texture();
+        }
+        found
     }
 
     pub(crate) fn handle_device_lost(

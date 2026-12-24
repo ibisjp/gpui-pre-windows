@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-24, ibisOffice 0.8.13 ended while zooming a presentation of pictures): a texture the scene names and the atlas has not is left out of the frame (`gpui::gpu_memory::note_missing_texture`), not a panic.
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): an offscreen texture the device does not make leaves its pass undrawn instead of failing the frame, and `take_offscreen_failure` tells the window.
 // Modified by ibis inc. for ibisOffice (2026-11-29, GitHub issue #324): the offscreen passes that `Scene::retained_offscreens` names are kept for the next frame.
 // Modified by ibis inc. for ibisOffice (2026-11-18, GitHub issue #253): `resize` drops `current_target` and flushes the context before `ResizeBuffers`.
@@ -1022,7 +1023,7 @@ impl DirectXRenderer {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        let texture_view = self.atlas.get_texture_view(texture_id);
+        let Some(texture_view) = self.atlas.get_texture_view(texture_id) else { return Ok(()) };
         self.pipelines.mono_sprites.draw_range_with_texture(
             &devices.device_context,
             &texture_view,
@@ -1046,7 +1047,7 @@ impl DirectXRenderer {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        let texture_view = self.atlas.get_texture_view(texture_id);
+        let Some(texture_view) = self.atlas.get_texture_view(texture_id) else { return Ok(()) };
         self.pipelines.subpixel_sprites.draw_range_with_texture(
             &devices.device_context,
             &texture_view,
@@ -1070,7 +1071,7 @@ impl DirectXRenderer {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        let texture_view = self.atlas.get_texture_view(texture_id);
+        let Some(texture_view) = self.atlas.get_texture_view(texture_id) else { return Ok(()) };
         unsafe {
             devices.device_context.PSSetShaderResources(2, Some(slice::from_ref(&self.pipelines.shape_points.view)));
         }
