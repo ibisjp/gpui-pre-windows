@@ -459,6 +459,23 @@ mod tests {
             .expect("callback returns Some")
     }
 
+    /// K0414 (modified by ibis inc.): the texture of a picture taken out of the atlas is not found, and noted: the renderer leaves its sprites out.
+    #[test]
+    fn test_a_texture_that_is_not_there_is_not_found() {
+        let _one_at_a_time = MEMORY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let size = Size { width: DevicePixels(300), height: DevicePixels(200) };
+        let tile = insert_tile(&atlas, make_image_key(1), size);
+        assert!(atlas.get_texture_view(tile.texture_id).is_some());
+        let before = gpui::gpu_memory::missing_textures();
+        atlas.remove(&make_image_key(1));
+        assert!(atlas.get_texture_view(tile.texture_id).is_none());
+        assert!(atlas.get_texture_view(AtlasTextureId { index: 999, kind: AtlasTextureKind::Polychrome }).is_none());
+        assert_eq!(gpui::gpu_memory::missing_textures() - before, 2);
+    }
+
     #[test]
     fn test_remove_deallocates_tile_space_for_reuse() {
         // Its tiles are counted in the process's graphics memory record too (modified by ibis inc.: it ran beside the tests that read the record and
